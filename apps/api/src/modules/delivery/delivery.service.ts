@@ -7,7 +7,8 @@ import { EntityDataQueryService } from '../../common/services/entity-data-query.
 import { DataService } from '../data/data.service';
 import { DashboardTemplateService } from '../dashboard-template/dashboard-template.service';
 import { AiWorkspaceService } from '../ai-builder/ai-workspace.service';
-import { DEFAULT_STORES, MENU, deliveryStarterDraft, fakeCustomer, type StarterField } from './delivery-starter';
+import { DEFAULT_STORES, MENU, MENU_STORES_KEY, deliveryStarterDraft, fakeCustomer, menuStoresTable, type StarterField } from './delivery-starter';
+import { matchKey, mostCommon, storePrice } from './menu-model';
 import { invalidateEntityQueryCache } from '../../common/services/entity-query-cache';
 import { slugify } from '../ai-builder/ai-proposal-normalizer';
 import { IfoodClient } from './ifood.client';
@@ -16,7 +17,8 @@ import type { MenuSyncResult } from './ifood-menu.service';
 
 /** Onde o modelo ficou (slugs das tabelas criadas) e o modo demonstracao. */
 export interface DeliveryConfig {
-  tables: { stores: string; menu: string; orders: string; items: string };
+  /** menuStores: "Lojas que vendem" dentro do produto (centrais montadas antes dela nao tem). */
+  tables: { stores: string; menu: string; orders: string; items: string; menuStores?: string };
   dashboardId?: string;
   /** Pedidos de demonstracao chegando sozinhos ate `until` (epoch ms), um a cada `every` min. */
   demo?: { until: number; every: number; last: number };
@@ -50,14 +52,16 @@ export interface IfoodLinks {
   pending?: { verifier: string; userCode: string; url: string; until: number };
 }
 
-export type DeliveryEntities = { stores: Entity; menu: Entity; orders: Entity; items: Entity };
+export type DeliveryEntities = { stores: Entity; menu: Entity; orders: Entity; items: Entity; menuStores?: Entity };
 
 type Option = { value: string; label: string };
 type RawField = { slug: string; type: string; options?: Array<string | Option> };
 
 const DEMO_TICK_MS = 30_000;
 const SPAN = { quarter: 3, third: 4, half: 6, full: 12 } as const;
-const KEYS = { stores: 'lojas', menu: 'cardapio', orders: 'pedidos', items: 'itens-do-pedido' } as const;
+const KEYS = { stores: 'lojas', menu: 'cardapio', orders: 'pedidos', items: 'itens-do-pedido', menuStores: MENU_STORES_KEY } as const;
+/** Campos do item do cardapio antigo (uma linha por loja) que passam para a linha da loja. */
+const OLD_MENU_FIELDS = ['loja', 'codigo_app', 'ativo'];
 
 /** Sorteio simples (Math.random basta: so dados de demonstracao). */
 const rand = () => Math.random();
@@ -113,7 +117,10 @@ export class DeliveryService implements OnModuleInit, OnModuleDestroy {
       if (!e) throw new BadRequestException('A estrutura de delivery foi apagada ou renomeada. Monte de novo.');
       return e;
     };
-    return { stores: by(cfg.tables.stores), menu: by(cfg.tables.menu), orders: by(cfg.tables.orders), items: by(cfg.tables.items) };
+    return {
+      stores: by(cfg.tables.stores), menu: by(cfg.tables.menu), orders: by(cfg.tables.orders), items: by(cfg.tables.items),
+      ...(cfg.tables.menuStores ? { menuStores: by(cfg.tables.menuStores) } : {}),
+    };
   }
 
   /** Valor gravado de uma opcao pelo nome (o construtor gera o valor a partir do nome). */
@@ -184,6 +191,14 @@ export class DeliveryService implements OnModuleInit, OnModuleDestroy {
         : Object.keys(c?.food99?.stores ?? {}).length ? 'connected' : 'ready',
     });
     if (!cfg) return { configured: false, defaultStores: DEFAULT_STORES, connectors: connectors() };
+    // Central antiga: o cardapio passa para duas camadas na primeira vez que alguem abre
+    if (!cfg.tables.menuStores) {
+      const next = await this.ensureMenuModel(user, tenantId, cfg).catch((err) => {
+        this.logger.warn(`Cardapio em duas camadas tenant=${tenantId}: ${(err as Error).message}`);
+        return cfg;
+      });
+      cfg.tables = next.tables;
+    }
     const e = await this.entities(tenantId, cfg).catch(() => null);
     if (!e) return { configured: false, broken: true, defaultStores: DEFAULT_STORES, connectors: connectors() };
     // Lojas pelo cargo de quem pede (pipeline central de leitura)
@@ -223,8 +238,8 @@ export class DeliveryService implements OnModuleInit, OnModuleDestroy {
     const tableIds = new Map(result.applied.filter((a) => a.module === 'table' && a.kind === 'create').map((a) => [a.key, a.id]));
     const rows = await this.prisma.entity.findMany({ where: { tenantId, id: { in: [...tableIds.values()] } }, select: { id: true, slug: true } });
     const slugOf = (key: string) => rows.find((r) => r.id === tableIds.get(key))?.slug;
-    const tables = { stores: slugOf(KEYS.stores), menu: slugOf(KEYS.menu), orders: slugOf(KEYS.orders), items: slugOf(KEYS.items) };
-    if (!tables.stores || !tables.menu || !tables.orders || !tables.items) throw new BadRequestException('As tabelas de delivery não foram criadas.');
+    const tables = { stores: slugOf(KEYS.stores), menu: slugOf(KEYS.menu), orders: slugOf(KEYS.orders), items: slugOf(KEYS.items), menuStores: slugOf(KEYS.menuStores) };
+    if (!tables.stores || !tables.menu || !tables.orders || !tables.items || !tables.menuStores) throw new BadRequestException('As tabelas de delivery não foram criadas.');
     const dashboardId = result.applied.find((a) => a.module === 'dashboard' && a.kind === 'create')?.id;
     if (dashboardId) await this.dashboardService.update(dashboardId, { settings: { newRecordAlert: true } }, user);
     const cfg: DeliveryConfig = { tables: tables as DeliveryConfig['tables'], dashboardId };
@@ -232,14 +247,153 @@ export class DeliveryService implements OnModuleInit, OnModuleDestroy {
 
     // Lojas e cardapio (dados iniciais, gravados direto como numa importacao)
     const e = await this.entities(tenantId, cfg);
-    const seed = (entity: Entity, data: Record<string, unknown>) =>
-      this.prisma.entityData.create({ data: { tenantId, entityId: entity.id, data: data as Prisma.InputJsonValue, createdById: user.id, updatedById: user.id } });
+    const seed = (entity: Entity, data: Record<string, unknown>, parentRecordId?: string) =>
+      this.prisma.entityData.create({ data: { tenantId, entityId: entity.id, data: data as Prisma.InputJsonValue, parentRecordId: parentRecordId ?? null, createdById: user.id, updatedById: user.id } });
+    const storeRows = [];
     for (const [i, name] of names.entries()) {
-      await seed(e.stores, { nome: name, ativa: true, telefone: `(11) 3${String(100 + i).padStart(3, '0')}-${String(1000 + i * 37).slice(-4)}`, endereco: `Endereço da ${name}` });
+      storeRows.push(await seed(e.stores, { nome: name, ativa: true, telefone: `(11) 3${String(100 + i).padStart(3, '0')}-${String(1000 + i * 37).slice(-4)}`, endereco: `Endereço da ${name}` }));
     }
-    for (const m of MENU) await seed(e.menu, { nome: m.nome, categoria: this.optionValue(e.menu, 'categoria', m.categoria), preco: m.preco, ativo: true });
+    // Cada produto vendido em todas as lojas pelo preco padrao
+    for (const m of MENU) {
+      const product = await seed(e.menu, { nome: m.nome, categoria: this.optionValue(e.menu, 'categoria', m.categoria), preco: m.preco });
+      for (const [i, store] of storeRows.entries()) await seed(e.menuStores!, { loja: { value: store.id, label: names[i] }, preco_loja: null, ativo: true }, product.id);
+    }
     if (history) await this.backfill(tenantId, e, user.id);
     return this.status(user);
+  }
+
+  private readonly migrating = new Map<string, Promise<DeliveryConfig>>();
+
+  /**
+   * Central montada antes do cardapio em duas camadas: cria "Lojas que vendem" dentro do
+   * produto (pelo construtor, com historico, dando aos cargos que veem o cardapio o mesmo
+   * acesso) e converte os itens. Cada item vira produto + a linha da loja dele, com o mesmo
+   * id (os itens dos pedidos continuam ligados); o mesmo produto em lojas diferentes
+   * (mesmo codigo PDV, ou mesmo nome e categoria sem duvida) vira um produto so.
+   */
+  async ensureMenuModel(user: CurrentUser, tenantId: string, cfg: DeliveryConfig): Promise<DeliveryConfig> {
+    if (cfg.tables.menuStores) return cfg;
+    const running = this.migrating.get(tenantId);
+    if (running) return running;
+    const job = this.migrateMenu(user, tenantId, cfg).finally(() => this.migrating.delete(tenantId));
+    this.migrating.set(tenantId, job);
+    return job;
+  }
+
+  private async migrateMenu(user: CurrentUser, tenantId: string, cfg: DeliveryConfig): Promise<DeliveryConfig> {
+    const e = await this.entities(tenantId, cfg);
+    const roles = await this.prisma.customRole.findMany({ where: { tenantId }, select: { id: true, name: true, permissions: true } });
+    const roleDrafts = roles.flatMap((r) => {
+      const p = ((r.permissions as Array<Record<string, unknown>> | null) || []).find((x) => x.entitySlug === e.menu.slug);
+      if (!p?.canRead) return [];
+      const edit = !!(p.canCreate || p.canUpdate);
+      return [{ key: r.id, existing: true, name: r.name, tables: [{ table: MENU_STORES_KEY, read: true, create: edit, update: edit, delete: edit, scope: 'all' }] }];
+    });
+    const result = await this.workspace.apply({
+      proposal: { reply: '', tables: [menuStoresTable(e.menu.slug, e.stores.slug)], dashboards: [], pdfs: [], roles: roleDrafts, automations: [] } as unknown as Record<string, unknown>,
+      conversation: ['Cardápio em duas camadas: produto + lojas que vendem (central de pedidos)'],
+    }, user);
+    if (result.failed) throw new BadRequestException(`Não deu para atualizar o cardápio: ${result.failed.name}: ${result.failed.message}`);
+    const createdId = result.applied.find((a) => a.module === 'table' && a.kind === 'create')?.id;
+    const created = createdId ? await this.prisma.entity.findFirst({ where: { tenantId, id: createdId } }) : null;
+    if (!created) throw new BadRequestException('A tabela "Lojas que vendem" não foi criada.');
+
+    // Produto: preco vira o padrao; loja, codigo e "a venda" saem (vao para a linha da loja)
+    const fields = ((e.menu.fields as unknown as Array<Record<string, unknown>>) || [])
+      .filter((f) => !OLD_MENU_FIELDS.includes(String(f.slug)))
+      .map((f) => (f.slug === 'preco' ? { ...f, label: 'Preço padrão', helpText: 'O preço nas lojas que não têm preço próprio.' } : f));
+    // A lista "Lojas que vendem" no formulario do produto (como o construtor faz com tabela dentro de tabela)
+    const listSlug = slugify(created.slug, '_') || 'lojas_que_vendem';
+    if (!fields.some((f) => f.type === 'sub-entity' && f.subEntityId === created.id)) {
+      fields.push({
+        slug: listSlug, name: listSlug, label: created.namePlural, type: 'sub-entity', required: false,
+        gridRow: Math.max(0, ...fields.map((f) => Number(f.gridRow) || 0)) + 1, gridColStart: 1, gridColSpan: 12,
+        subEntitySlug: created.slug, subEntityId: created.id, subEntityDisplayFields: ['loja', 'preco_loja', 'ativo', 'codigo_ifood'],
+        parentDisplayField: (e.menu.settings as { titleField?: string } | null)?.titleField || 'nome',
+      });
+    }
+    const menu = await this.prisma.entity.update({
+      where: { id: e.menu.id },
+      data: { fields: fields as unknown as Prisma.InputJsonValue, ...(e.menu.name === 'Item do cardápio' ? { name: 'Produto' } : {}) },
+    });
+    invalidateEntityQueryCache(e.menu.slug);
+    await this.convertMenuRows(tenantId, { ...e, menu, menuStores: created }, user.id);
+
+    const next = { ...cfg, tables: { ...cfg.tables, menuStores: created.slug } };
+    await this.saveConfig(tenantId, { tables: next.tables });
+    this.logger.log(`Cardapio em duas camadas tenant=${tenantId}: tabela ${created.slug}`);
+    return next;
+  }
+
+  private async convertMenuRows(tenantId: string, e: DeliveryEntities, userId: string) {
+    const rows = (await this.prisma.entityData.findMany({ where: { tenantId, entityId: e.menu.id, deletedAt: null }, select: { id: true, data: true }, orderBy: { createdAt: 'asc' } }))
+      .map((r) => ({ id: r.id, data: (r.data || {}) as Record<string, unknown> }));
+    const stores = (await this.prisma.entityData.findMany({ where: { tenantId, entityId: e.stores.id, deletedAt: null }, select: { id: true, data: true }, orderBy: { createdAt: 'asc' } }))
+      .map((r) => ({ id: r.id, nome: String(((r.data || {}) as Record<string, unknown>).nome ?? '') }));
+    const storeOfRow = (d: Record<string, unknown>) => {
+      const l = d.loja;
+      return l && typeof l === 'object' ? String((l as { value?: unknown }).value ?? '') : String(l ?? '');
+    };
+    const categoryLabel = (v: unknown) => {
+      const f = ((e.menu.fields as unknown as RawField[]) || []).find((x) => x.slug === 'categoria');
+      const o = (f?.options || []).map((x) => (typeof x === 'string' ? { value: x, label: x } : x)).find((x) => x.value === v || x.label === v);
+      return o?.label ?? String(v ?? '');
+    };
+
+    // Agrupa o mesmo produto de lojas diferentes (nome sem PDV so casa se for unico na loja)
+    const groups: Array<{ key: string; rows: typeof rows }> = [];
+    const countInStore = new Map<string, number>();
+    for (const r of rows) {
+      const m = matchKey(r.data.codigo_externo, r.data.nome, categoryLabel(r.data.categoria));
+      const k = `${storeOfRow(r.data)}|${m.key}`;
+      countInStore.set(k, (countInStore.get(k) ?? 0) + 1);
+    }
+    for (const r of rows) {
+      const store = storeOfRow(r.data);
+      const m = matchKey(r.data.codigo_externo, r.data.nome, categoryLabel(r.data.categoria));
+      const doubt = !m.exact && (countInStore.get(`${store}|${m.key}`) ?? 0) > 1;
+      const g = !store || doubt ? undefined : groups.find((x) => x.key === m.key && !x.rows.some((y) => storeOfRow(y.data) === store));
+      if (g) g.rows.push(r);
+      else groups.push({ key: store && !doubt ? m.key : `so:${r.id}`, rows: [r] });
+    }
+
+    for (const g of groups) {
+      const [keep, ...merged] = g.rows;
+      const priced = g.rows.filter((r) => storeOfRow(r.data));
+      const standard = mostCommon(priced.map((r) => Number(r.data.preco) || 0)) ?? (Number(keep.data.preco) || 0);
+      for (const r of g.rows) {
+        const store = storeOfRow(r.data);
+        // Item sem loja (central de demonstracao): vendido em todas as lojas
+        const targets = store ? [{ id: store, label: (r.data.loja as { label?: string })?.label ?? stores.find((s) => s.id === store)?.nome ?? '' }] : stores.map((s) => ({ id: s.id, label: s.nome }));
+        for (const t of targets) {
+          await this.prisma.entityData.create({
+            data: {
+              tenantId, entityId: e.menuStores!.id, parentRecordId: keep.id, createdById: userId, updatedById: userId,
+              data: {
+                loja: { value: t.id, label: t.label },
+                preco_loja: store ? storePrice(Number(r.data.preco) || 0, standard) : null,
+                ativo: r.data.ativo !== false,
+                ...(r.data.codigo_app ? { codigo_ifood: String(r.data.codigo_app) } : {}),
+              } as Prisma.InputJsonValue,
+            },
+          });
+        }
+      }
+      const clean = Object.fromEntries(Object.entries(keep.data).filter(([k]) => !OLD_MENU_FIELDS.includes(k)));
+      await this.prisma.entityData.update({ where: { id: keep.id }, data: { data: { ...clean, preco: standard } as Prisma.InputJsonValue } });
+      if (merged.length === 0) continue;
+      // Itens de pedido dos produtos juntados passam a apontar para o que ficou
+      const ids = merged.map((r) => r.id);
+      const linked = await this.prisma.entityData.findMany({
+        where: { tenantId, entityId: e.items.id, OR: ids.map((id) => ({ data: { path: ['item_cardapio', 'value'], equals: id } })) },
+        select: { id: true, data: true },
+      });
+      for (const it of linked) {
+        const d = (it.data || {}) as Record<string, unknown>;
+        await this.prisma.entityData.update({ where: { id: it.id }, data: { data: { ...d, item_cardapio: { value: keep.id, label: String(keep.data.nome ?? '') } } as Prisma.InputJsonValue } });
+      }
+      await this.prisma.entityData.updateMany({ where: { id: { in: ids } }, data: { deletedAt: new Date(), deletedById: userId } });
+    }
   }
 
   /** Pedido de mentira montado com as lojas e o cardapio da empresa. */

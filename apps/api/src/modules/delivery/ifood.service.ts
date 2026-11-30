@@ -9,7 +9,7 @@ import { invalidateEntityQueryCache } from '../../common/services/entity-query-c
 import { DELIVERY_CODE_HELP, ORDER_STATUS } from './delivery-starter';
 import { DeliveryService, type DeliveryConfig, type DeliveryEntities, type IfoodLinks } from './delivery.service';
 import { open, seal } from '../../common/utils/secret-box';
-import { IfoodMenuService, MENU_PUSH_FIELDS, changed, storeOf } from './ifood-menu.service';
+import { IfoodMenuService, MENU_PUSH_FIELDS, MENU_STORE_PUSH_FIELDS, changed, storeOf } from './ifood-menu.service';
 import { IfoodClient, IfoodError, type IfoodAuth, type IfoodEvent, type IfoodOrder, type IfoodTokens, type IfoodUserCode } from './ifood.client';
 
 type Status = (typeof ORDER_STATUS)[number];
@@ -261,6 +261,8 @@ export class IfoodService implements OnModuleInit, OnModuleDestroy {
     await this.ensureStoreOption(e, storeName);
     await this.ensureDeliveryCodeField(e);
     // Cardapio da loja ja entra ao ligar (se o iFood falhar, o botao e a hora cheia tentam de novo)
+    const linked = await this.delivery.config(tenantId);
+    if (linked) await this.delivery.ensureMenuModel(user, tenantId, linked).catch((err) => this.logger.warn(`Cardapio em duas camadas tenant=${tenantId}: ${(err as Error).message}`));
     await this.syncMenuFor(tenantId).catch((err) => this.logger.warn(`iFood cardapio tenant=${tenantId}: ${(err as Error).message}`));
     return this.status(user);
   }
@@ -273,6 +275,7 @@ export class IfoodService implements OnModuleInit, OnModuleDestroy {
     const cfg = await this.delivery.config(tenantId);
     if (!cfg?.ifood?.auth || cfg.ifood.auth.broken) throw new BadRequestException('Autorize o iFood antes de importar o cardápio.');
     if (Object.keys(cfg.ifood.merchants ?? {}).length === 0) throw new BadRequestException('Ligue uma loja ao iFood antes de importar o cardápio.');
+    await this.delivery.ensureMenuModel(user, tenantId, cfg);
     const result = await this.syncMenuFor(tenantId);
     if (result && result.errors.length && result.errors.length === Object.keys(cfg.ifood.merchants).length) {
       throw new BadRequestException(`O iFood não entregou o cardápio: ${result.errors.join('; ')}`);
@@ -280,14 +283,24 @@ export class IfoodService implements OnModuleInit, OnModuleDestroy {
     return this.status(user);
   }
 
-  /** Item do cardapio de uma loja ligada ao iFood: a empresa, a tabela e o codigo da loja no iFood. */
-  private async menuTarget(tenantId: string, entity: { slug: string }, data: Record<string, unknown>) {
+  /**
+   * Mudanca no cardapio de uma empresa com o iFood ligado: se foi no produto ou na linha
+   * de uma loja, e o codigo de cada loja no iFood.
+   */
+  private async menuContext(tenantId: string, entity: { slug: string }) {
     const cfg = await this.delivery.config(tenantId);
-    if (!cfg?.ifood?.on || !cfg.ifood.auth || cfg.ifood.auth.broken || entity.slug !== cfg.tables.menu) return null;
-    const storeId = storeOf(data);
-    const merchantId = Object.entries(cfg.ifood.merchants ?? {}).find(([, l]) => l.storeId === storeId)?.[0];
-    if (!merchantId) return null;
-    return { cfg, merchantId, e: await this.delivery.entities(tenantId, cfg) };
+    if (!cfg?.ifood?.on || !cfg.ifood.auth || cfg.ifood.auth.broken || !cfg.tables.menuStores) return null;
+    const kind = entity.slug === cfg.tables.menu ? 'product' as const : entity.slug === cfg.tables.menuStores ? 'line' as const : null;
+    if (!kind) return null;
+    const merchants = cfg.ifood.merchants ?? {};
+    const merchantOf = (storeId: string) => Object.entries(merchants).find(([, l]) => l.storeId === storeId)?.[0];
+    const storeName = (storeId: string) => Object.values(merchants).find((l) => l.storeId === storeId)?.store ?? 'loja';
+    return { kind, merchantOf, storeName, e: await this.delivery.entities(tenantId, cfg) };
+  }
+
+  private async record(tenantId: string, entity: { id: string }, id: string) {
+    const r = await this.prisma.entityData.findFirst({ where: { id, tenantId, entityId: entity.id }, select: { id: true, parentRecordId: true, data: true, deletedAt: true } });
+    return r ? { ...r, data: (r.data || {}) as Record<string, unknown> } : null;
   }
 
   /** Aviso no sino para quem mexeu no cardapio (o iFood respondeu depois de salvar). */
@@ -296,58 +309,130 @@ export class IfoodService implements OnModuleInit, OnModuleDestroy {
     await this.notifications.notifyUser(user.id, { type, title, message }, tenantId).catch(() => {});
   }
 
-  /** Item criado no sistema numa loja ligada: entra no cardapio do iFood. */
+  /** Cria o produto no iFood da loja da linha e guarda o codigo (e o que o iFood ajustou no produto). */
+  private async createInStore(tenantId: string, e: DeliveryEntities, merchantId: string, lineId: string, productId: string, product: Record<string, unknown>, line: Record<string, unknown>) {
+    const { code, product: back } = await this.menu.pushCreate(tenantId, this.auth(tenantId), merchantId, this.menu.pushItem(e, product, line));
+    await this.dataService.updateFromSite(e.menuStores!, lineId, { codigo_ifood: code }, ACTOR, { notify: false });
+    if (changed(product, back, Object.keys(back)).length) await this.dataService.updateFromSite(e.menu, productId, back, ACTOR, { notify: false });
+  }
+
+  /** Loja nova vendendo o produto: entra no cardapio do iFood dela. */
   private readonly onMenuCreated: RecordCreateListener = async ({ tenantId, entity, recordId, current, user }) => {
-    const target = await this.menuTarget(tenantId, entity, current);
-    if (!target || current.codigo_app) return;
+    const ctx = await this.menuContext(tenantId, entity);
+    if (ctx?.kind !== 'line' || current.codigo_ifood) return;
+    const merchantId = ctx.merchantOf(storeOf(current));
+    if (!merchantId) return;
+    const line = await this.record(tenantId, ctx.e.menuStores!, recordId);
+    const product = line?.parentRecordId ? await this.record(tenantId, ctx.e.menu, line.parentRecordId) : null;
+    if (!line || !product) return;
     try {
-      const back = await this.menu.pushCreate(tenantId, this.auth(tenantId), target.merchantId, target.e, current);
-      await this.dataService.updateFromSite(target.e.menu, recordId, back, ACTOR, { notify: false });
+      await this.createInStore(tenantId, ctx.e, merchantId, recordId, product.id, product.data, current);
     } catch (err) {
       this.logger.warn(`iFood cardapio criar tenant=${tenantId}: ${(err as Error).message}`);
-      await this.menuNotice(user, tenantId, 'error', 'O item não entrou no iFood',
-        `${String(current.nome ?? '')}: ${(err as Error).message}. O item ficou só aqui; salve de novo para tentar outra vez.`);
+      await this.menuNotice(user, tenantId, 'error', 'O produto não entrou no iFood',
+        `${String(product.data.nome ?? '')} (${ctx.storeName(storeOf(current))}): ${(err as Error).message}. Ficou só aqui; salve a linha da loja de novo para tentar outra vez.`);
     }
   };
 
-  /** Item alterado no sistema: repassa ao iFood; se o iFood recusar, volta o que mudou. */
+  /**
+   * Mudanca no sistema. Linha da loja: vai so para o iFood daquela loja e, se ele recusar,
+   * volta. Produto: vai para todas as lojas ligadas que o vendem; a loja que recusar fica
+   * no aviso e as outras mudam (se todas recusarem, a mudanca volta).
+   */
   private readonly onMenuChanged: RecordUpdateListener = async ({ tenantId, entity, recordId, previous, current, user }) => {
-    const target = await this.menuTarget(tenantId, entity, current);
-    if (!target) return;
-    const keys = changed(previous, current, [...MENU_PUSH_FIELDS, 'loja']);
-    if (keys.length === 0) return;
+    const ctx = await this.menuContext(tenantId, entity);
+    if (!ctx) return;
     const auth = this.auth(tenantId);
-    try {
-      // Item que ainda nao estava no iFood (criado sem loja, ou a criacao falhou): cria agora
-      if (!current.codigo_app) {
-        const back = await this.menu.pushCreate(tenantId, auth, target.merchantId, target.e, current);
-        await this.dataService.updateFromSite(target.e.menu, recordId, back, ACTOR, { notify: false });
-        return;
+    const { e } = ctx;
+
+    if (ctx.kind === 'line') {
+      const keys = changed(previous, current, ['loja', ...MENU_STORE_PUSH_FIELDS]);
+      if (keys.length === 0) return;
+      const store = storeOf(current);
+      const merchantId = ctx.merchantOf(store);
+      const line = await this.record(tenantId, e.menuStores!, recordId);
+      const product = line?.parentRecordId ? await this.record(tenantId, e.menu, line.parentRecordId) : null;
+      if (!product) return;
+      try {
+        if (keys.includes('loja') && (merchantId || ctx.merchantOf(storeOf(previous)))) {
+          throw new Error('para vender em outra loja, inclua uma linha nova (cada loja tem o próprio cardápio no iFood)');
+        }
+        if (!merchantId) return;
+        // Linha que ainda nao estava no iFood (a criacao falhou): cria agora
+        if (!current.codigo_ifood) return await this.createInStore(tenantId, e, merchantId, recordId, product.id, product.data, current);
+        await this.menu.pushUpdate(tenantId, auth, merchantId, String(current.codigo_ifood), this.menu.pushItem(e, product.data, previous), this.menu.pushItem(e, product.data, current));
+      } catch (err) {
+        const message = (err as Error).message;
+        this.logger.warn(`iFood cardapio alterar tenant=${tenantId} item=${String(current.codigo_ifood ?? '')}: ${message}`);
+        const revert = Object.fromEntries(keys.map((k) => [k, previous[k] ?? null]));
+        await this.dataService.updateFromSite(e.menuStores!, recordId, revert, ACTOR, { notify: false }).catch(() => {});
+        await this.menuNotice(user, tenantId, 'error', 'O iFood não aceitou a mudança no cardápio',
+          `${String(product.data.nome ?? '')} (${ctx.storeName(storeOf(previous))}): ${message}. A mudança foi desfeita.`);
       }
-      if (keys.includes('loja')) throw new Error('para vender em outra loja, crie o item nela (cada loja tem o próprio cardápio no iFood)');
-      const back = await this.menu.pushUpdate(tenantId, auth, target.merchantId, target.e, previous, current);
-      // Grava como o iFood deixou (ele ajusta maiusculas): a importacao nao ve diferenca depois
-      const differs = changed(current, back, Object.keys(back));
-      if (differs.length) await this.dataService.updateFromSite(target.e.menu, recordId, back, ACTOR, { notify: false });
-    } catch (err) {
-      const message = (err as Error).message;
-      this.logger.warn(`iFood cardapio alterar tenant=${tenantId} item=${String(current.codigo_app ?? '')}: ${message}`);
+      return;
+    }
+
+    const keys = changed(previous, current, MENU_PUSH_FIELDS);
+    if (keys.length === 0) return;
+    const lines = (await this.prisma.entityData.findMany({
+      where: { tenantId, entityId: e.menuStores!.id, parentRecordId: recordId, deletedAt: null }, select: { id: true, data: true },
+    })).map((l) => ({ id: l.id, data: (l.data || {}) as Record<string, unknown> })).filter((l) => ctx.merchantOf(storeOf(l.data)));
+    if (lines.length === 0) return;
+    const failed: string[] = [];
+    let back: Record<string, unknown> | null = null;
+    for (const line of lines) {
+      const merchantId = ctx.merchantOf(storeOf(line.data))!;
+      try {
+        if (!line.data.codigo_ifood) {
+          await this.createInStore(tenantId, e, merchantId, line.id, recordId, current, line.data);
+          continue;
+        }
+        const saved = await this.menu.pushUpdate(tenantId, auth, merchantId, String(line.data.codigo_ifood), this.menu.pushItem(e, previous, line.data), this.menu.pushItem(e, current, line.data));
+        back ??= Object.keys(saved).length ? saved : null;
+      } catch (err) {
+        this.logger.warn(`iFood cardapio alterar tenant=${tenantId} item=${String(line.data.codigo_ifood ?? '')}: ${(err as Error).message}`);
+        failed.push(`${ctx.storeName(storeOf(line.data))}: ${(err as Error).message}`);
+      }
+    }
+    const name = String(current.nome ?? '');
+    if (failed.length === lines.length) {
       const revert = Object.fromEntries(keys.map((k) => [k, previous[k] ?? null]));
-      await this.dataService.updateFromSite(target.e.menu, recordId, revert, ACTOR, { notify: false }).catch(() => {});
-      await this.menuNotice(user, tenantId, 'error', 'O iFood não aceitou a mudança no cardápio', `${String(current.nome ?? '')}: ${message}. A mudança foi desfeita.`);
+      await this.dataService.updateFromSite(e.menu, recordId, revert, ACTOR, { notify: false }).catch(() => {});
+      await this.menuNotice(user, tenantId, 'error', 'O iFood não aceitou a mudança no cardápio', `${name}: ${failed.join('; ')}. A mudança foi desfeita.`);
+      return;
+    }
+    // Grava como o iFood deixou (ele ajusta maiusculas): a importacao nao ve diferenca depois
+    if (back && changed(current, back, Object.keys(back)).length) await this.dataService.updateFromSite(e.menu, recordId, back, ACTOR, { notify: false });
+    if (failed.length) {
+      await this.menuNotice(user, tenantId, 'error', 'Uma loja do iFood não aceitou a mudança',
+        `${name}: ${failed.join('; ')}. Nas outras lojas a mudança entrou; aqui o produto ficou com a mudança.`);
     }
   };
 
-  /** Item excluido no sistema: fica indisponivel no iFood (restaurar e marcar "a venda" volta). */
-  private readonly onMenuDeleted: RecordDeleteListener = async ({ tenantId, entity, previous, user }) => {
-    const target = await this.menuTarget(tenantId, entity, previous);
-    if (!target || !previous.codigo_app) return;
-    try {
-      await this.menu.pushDelete(tenantId, this.auth(tenantId), target.merchantId, previous);
-    } catch (err) {
-      this.logger.warn(`iFood cardapio excluir tenant=${tenantId}: ${(err as Error).message}`);
-      await this.menuNotice(user, tenantId, 'error', 'O item continua à venda no iFood',
-        `${String(previous.nome ?? '')}: ${(err as Error).message}. Tire de venda no Portal do Parceiro ou tente de novo.`);
+  /** Linha ou produto excluido no sistema: fica indisponivel no iFood (restaurar e marcar "a venda" volta). */
+  private readonly onMenuDeleted: RecordDeleteListener = async ({ tenantId, entity, recordId, previous, user }) => {
+    const ctx = await this.menuContext(tenantId, entity);
+    if (!ctx) return;
+    // Produto: as linhas foram para a Lixeira junto
+    const lines = ctx.kind === 'line'
+      ? [{ data: previous }]
+      : (await this.prisma.entityData.findMany({ where: { tenantId, entityId: ctx.e.menuStores!.id, parentRecordId: recordId }, select: { data: true } }))
+        .map((l) => ({ data: (l.data || {}) as Record<string, unknown> }));
+    const product = ctx.kind === 'product' ? previous : (await this.record(tenantId, ctx.e.menuStores!, recordId).then((l) => (l?.parentRecordId ? this.record(tenantId, ctx.e.menu, l.parentRecordId) : null)))?.data ?? {};
+    const failed: string[] = [];
+    for (const line of lines) {
+      const merchantId = ctx.merchantOf(storeOf(line.data));
+      if (!merchantId || !line.data.codigo_ifood) continue;
+      try {
+        await this.menu.pushDelete(tenantId, this.auth(tenantId), merchantId, String(line.data.codigo_ifood));
+      } catch (err) {
+        this.logger.warn(`iFood cardapio excluir tenant=${tenantId}: ${(err as Error).message}`);
+        failed.push(`${ctx.storeName(storeOf(line.data))}: ${(err as Error).message}`);
+      }
+    }
+    if (failed.length) {
+      await this.menuNotice(user, tenantId, 'error', 'O produto continua à venda no iFood',
+        `${String(product.nome ?? '')}: ${failed.join('; ')}. Tire de venda no Portal do Parceiro ou tente de novo.`);
     }
   };
 
@@ -357,12 +442,23 @@ export class IfoodService implements OnModuleInit, OnModuleDestroy {
     if (!cfg?.ifood?.auth || cfg.ifood.auth.broken) return null;
     const stores = Object.entries(cfg.ifood.merchants ?? {}).map(([merchantId, l]) => ({ merchantId, storeId: l.storeId, store: l.store }));
     if (stores.length === 0) return null;
+    // Central antiga: o cardapio passa para duas camadas quando alguem abrir a central ou o iFood
+    if (!cfg.tables.menuStores) return null;
     // Marca antes: um iFood fora do ar nao faz a hora cheia tentar a cada 30 s
     await this.patchIfood(tenantId, { menu: { ...(cfg.ifood.menu ?? { items: 0, created: 0, updated: 0, unavailable: 0, trashed: 0, errors: [] }), at: new Date().toISOString() } });
     const e = await this.delivery.entities(tenantId, cfg);
     const result = await this.menu.sync(tenantId, this.auth(tenantId), e, stores);
-    await this.patchIfood(tenantId, { menu: result });
-    return result;
+    const { separated, ...summary } = result;
+    await this.patchIfood(tenantId, { menu: summary });
+    // Casamento em duvida acontece uma vez so (depois a linha ja esta ligada): avisa no sino
+    if (separated) {
+      await this.notifications.notifyTenant(tenantId, {
+        type: 'warning',
+        title: 'Cardápio do iFood: produtos para conferir',
+        message: `${separated} ${separated === 1 ? 'item ficou' : 'itens ficaram'} como produto separado porque havia mais de um produto com o mesmo nome; confira no Cardápio. Com o código PDV preenchido no iFood, o casamento entre lojas é exato. ${(summary.review ?? []).slice(0, 3).join('; ')}`.slice(0, 480),
+      }, e.menu.slug, 'updated').catch(() => {});
+    }
+    return summary;
   }
 
   /** Desconecta o iFood da empresa: desliga as lojas e apaga a autorizacao. */
@@ -553,7 +649,7 @@ export class IfoodService implements OnModuleInit, OnModuleDestroy {
     };
     const record = await this.dataService.createFromSite(e.orders, data, ACTOR, undefined, { notify: false });
     // Item do pedido -> item do cardapio importado (o id do item no iFood e o mesmo)
-    const menu = await this.menu.byCode(tenantId, e.menu, storeId, (order.items ?? []).map((it) => it.id ?? ''));
+    const menu = await this.menu.byCode(tenantId, e, storeId, (order.items ?? []).map((it) => it.id ?? ''));
     for (const it of order.items ?? []) {
       const linked = it.id ? menu.get(it.id) : undefined;
       const options = (it.options ?? []).map((o) => `${o.quantity && o.quantity > 1 ? `${o.quantity}x ` : ''}${o.name}`).filter(Boolean).join(', ');

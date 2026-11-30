@@ -23,19 +23,40 @@ export interface StarterField {
   helpText?: string; relatedTable?: string;
 }
 
-/** Campos que o cardapio do iFood preenche (entram sozinhos nas centrais antigas). */
+/**
+ * Cardapio em duas camadas: o produto (o que a rede vende, cadastrado uma vez) e, dentro
+ * dele, uma linha por loja que vende (preco da loja, "a venda" e o codigo no iFood).
+ */
+export const MENU_STORES_KEY = 'cardapio-lojas';
+
+/** Campos do produto que o cardapio do iFood preenche (entram sozinhos nas centrais antigas). */
 export const MENU_APP_FIELDS: StarterField[] = [
-  { key: 'loja', label: 'Loja', type: 'relation', relatedTable: 'lojas', width: 'half', helpText: 'A loja que vende o item. Se a loja estiver ligada ao iFood, criar, mudar ou excluir o item aqui muda também no iFood.' },
-  { key: 'codigo_app', label: 'Código no app', type: 'text', width: 'quarter', helpText: 'O código do item no iFood. Preenchido pela importação do cardápio; não mude.' },
-  { key: 'codigo_externo', label: 'Código PDV', type: 'text', width: 'quarter', helpText: 'O código externo (PDV) do item no iFood, se a loja usar.' },
+  { key: 'codigo_externo', label: 'Código PDV', type: 'text', width: 'quarter', helpText: 'O código do produto no sistema da loja (PDV). Com o mesmo código, o produto é reconhecido em todas as lojas do iFood: preencha no Portal do Parceiro para o casamento ser exato.' },
   { key: 'descricao', label: 'Descrição', type: 'textarea', width: 'full' },
-  { key: 'complementos', label: 'Complementos', type: 'textarea', width: 'full', helpText: 'Os grupos de complementos do item, como estão no iFood. Para mudar, use o Portal do Parceiro.' },
-  { key: 'foto', label: 'Foto', type: 'image', width: 'half', helpText: 'A foto do item no iFood. Para trocar, use o Portal do Parceiro.' },
+  { key: 'complementos', label: 'Complementos', type: 'textarea', width: 'full', helpText: 'Os grupos de complementos do produto, como estão no iFood. Para mudar, use o Portal do Parceiro.' },
+  { key: 'foto', label: 'Foto', type: 'image', width: 'half', helpText: 'A foto do produto no iFood. Para trocar, use o Portal do Parceiro.' },
 ];
 
-/** Item do pedido ligado ao item do cardapio (pelo codigo do item no iFood). */
+/** Campos de uma loja que vende o produto (subtabela do produto). */
+export const MENU_STORE_FIELDS: StarterField[] = [
+  { key: 'loja', label: 'Loja', type: 'relation', relatedTable: 'lojas', width: 'half', helpText: 'A loja que vende o produto. Se ela estiver ligada ao iFood, incluir, mudar ou excluir esta linha muda também no iFood daquela loja.' },
+  { key: 'preco_loja', label: 'Preço da loja', type: 'currency', width: 'quarter', helpText: 'Vazio = usa o preço padrão do produto. Preencha só se esta loja vende por outro preço.' },
+  { key: 'ativo', label: 'À venda', type: 'boolean', width: 'quarter' },
+  { key: 'codigo_ifood', label: 'Código no iFood', type: 'text', width: 'half', helpText: 'O código do produto no iFood desta loja. Preenchido pela importação do cardápio; não mude.' },
+];
+
+/** Tabela "Lojas que vendem" (rascunho do construtor). `parentKey` e a tabela do produto. */
+export function menuStoresTable(parentKey: string, storesKey: string) {
+  return {
+    key: MENU_STORES_KEY, name: 'Produto na loja', namePlural: 'Lojas que vendem', description: 'As lojas que vendem o produto, com o preço e a situação em cada uma.',
+    icon: 'Store', color: 'green', parentKey, titleField: 'loja',
+    fields: MENU_STORE_FIELDS.map((f) => (f.relatedTable === 'lojas' ? { ...f, relatedTable: storesKey, required: true } : f)),
+  };
+}
+
+/** Item do pedido ligado ao produto do cardapio (pelo codigo do produto no iFood da loja). */
 export const ORDER_ITEM_MENU_FIELD: StarterField = {
-  key: 'item_cardapio', label: 'Item do cardápio', type: 'relation', relatedTable: 'cardapio', width: 'half',
+  key: 'item_cardapio', label: 'Produto do cardápio', type: 'relation', relatedTable: 'cardapio', width: 'half',
   helpText: 'Preenchido quando o item do pedido do iFood está no cardápio importado.',
 };
 
@@ -78,16 +99,16 @@ export function deliveryStarterDraft(stores: string[]) {
         ],
       },
       {
-        key: 'cardapio', name: 'Item do cardápio', namePlural: 'Cardápio', description: 'O que é vendido e o preço.',
+        key: 'cardapio', name: 'Produto', namePlural: 'Cardápio', description: 'O que a rede vende, cadastrado uma vez, com as lojas que vendem cada produto.',
         icon: 'Utensils', color: 'green', titleField: 'nome',
         fields: [
           { key: 'nome', label: 'Nome', type: 'text', required: true, width: 'half' },
           { key: 'categoria', label: 'Categoria', type: 'select', width: 'quarter', options: opt(['Marmita', 'Bebida', 'Sobremesa', 'Adicional'], ['orange', 'blue', 'violet', 'gray']) },
-          { key: 'preco', label: 'Preço', type: 'currency', required: true, width: 'quarter' },
-          { key: 'ativo', label: 'À venda', type: 'boolean', width: 'quarter' },
+          { key: 'preco', label: 'Preço padrão', type: 'currency', required: true, width: 'quarter', helpText: 'O preço nas lojas que não têm preço próprio.' },
           ...MENU_APP_FIELDS,
         ],
       },
+      menuStoresTable('cardapio', 'lojas'),
       {
         key: 'pedidos', name: 'Pedido', namePlural: 'Pedidos', description: 'Pedidos do iFood, da 99Food e do balcão, de todas as lojas.',
         icon: 'ShoppingCart', color: 'red', titleField: 'numero', statusField: 'situacao', doneOptions: ['Entregue', 'Cancelado'], deadlineField: 'entregar_ate',
@@ -164,6 +185,7 @@ export function deliveryStarterDraft(stores: string[]) {
           { table: 'itens-do-pedido', read: true, create: true, update: true, delete: true, scope: 'all' },
           { table: 'lojas', read: true, update: true, scope: 'all' },
           { table: 'cardapio', read: true, create: true, update: true, scope: 'all' },
+          { table: MENU_STORES_KEY, read: true, create: true, update: true, delete: true, scope: 'all' },
         ],
       },
       ...stores.map((store, i) => ({
@@ -173,6 +195,7 @@ export function deliveryStarterDraft(stores: string[]) {
           { table: 'pedidos', read: true, update: true, scope: 'all', filters: [{ field: 'loja', operator: 'equals', value: store }] },
           { table: 'itens-do-pedido', read: true, scope: 'all' },
           { table: 'cardapio', read: true, scope: 'all' },
+          { table: MENU_STORES_KEY, read: true, scope: 'all' },
         ],
       })),
     ],
