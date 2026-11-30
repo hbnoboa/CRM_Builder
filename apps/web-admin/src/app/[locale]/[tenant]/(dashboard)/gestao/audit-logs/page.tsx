@@ -21,8 +21,10 @@ import { auditLogsService, type AuditLog } from '@/services/audit-logs.service';
 import { cn } from '@/lib/utils';
 import { HelpButton } from '@/components/help/help-button';
 
-const ACTIONS = ['create', 'update', 'delete', 'restore', 'purge', 'export'] as const;
-const RESOURCES = ['entity_data', 'user', 'entity', 'custom_role', 'custom_api', 'page'] as const;
+const ACTIONS = ['create', 'update', 'delete', 'restore', 'purge', 'export', 'ai_apply'] as const;
+const RESOURCES = [
+  'entity_data', 'user', 'entity', 'custom_role', 'team', 'page', 'tenant', 'invitation', 'api_key', 'site_domain', 'ai_builder', 'custom_api',
+] as const;
 
 const ACTION_COLORS: Record<string, { bg: string; text: string }> = {
   create: { bg: 'bg-green-100 dark:bg-green-900/30', text: 'text-green-700 dark:text-green-400' },
@@ -52,6 +54,9 @@ export default function AuditLogsPage() {
   const tableName = (slug: string) => entitiesPage?.data?.find((e) => e.slug === slug)?.name ?? slug;
   const tNav = useTranslations('navigation');
   const tAuth = useTranslations('auth');
+  // Recurso ou acao sem traducao (registro de versao nova) aparece pelo nome tecnico, sem erro
+  const actionLabel = (a: string) => (t.has(`actions.${a}`) ? t(`actions.${a}` as 'actions.create') : a);
+  const resourceLabel = (r: string) => (t.has(`resources.${r}`) ? t(`resources.${r}` as 'resources.user') : r);
   const { modulePermissions, hasModulePermission, isAdmin } = usePermissions();
   // Espelha o guard da API (audit.controller): logs.canRead; sem bloco proprio, auditLogs herda o grupo
   // (ou acesso total ao tenant). A API sempre escopa ao tenant do usuario.
@@ -193,7 +198,7 @@ export default function AuditLogsPage() {
               <SelectContent>
                 <SelectItem value="all">{t('allActions')}</SelectItem>
                 {ACTIONS.map((a) => (
-                  <SelectItem key={a} value={a}>{t(`actions.${a}`)}</SelectItem>
+                  <SelectItem key={a} value={a}>{actionLabel(a)}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -203,7 +208,7 @@ export default function AuditLogsPage() {
               <SelectContent>
                 <SelectItem value="all">{t('allResources')}</SelectItem>
                 {RESOURCES.map((r) => (
-                  <SelectItem key={r} value={r}>{t(`resources.${r}`)}</SelectItem>
+                  <SelectItem key={r} value={r}>{resourceLabel(r)}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -290,10 +295,10 @@ export default function AuditLogsPage() {
                       variant="secondary"
                       className={cn('text-xs w-fit', ACTION_COLORS[log.action]?.bg, ACTION_COLORS[log.action]?.text)}
                     >
-                      {t(`actions.${log.action}` as 'actions.create')}
+                      {actionLabel(log.action)}
                     </Badge>
                     <div>
-                      <span className="text-sm">{t(`resources.${log.resource}` as 'resources.user')}</span>
+                      <span className="text-sm">{resourceLabel(log.resource)}</span>
                       {log.metadata && Boolean((log.metadata as Record<string, unknown>).entitySlug) && (
                         <p className="text-xs text-muted-foreground">{tableName((log.metadata as Record<string, unknown>).entitySlug as string)}</p>
                       )}
@@ -315,13 +320,13 @@ export default function AuditLogsPage() {
                         variant="secondary"
                         className={cn('text-xs', ACTION_COLORS[log.action]?.bg, ACTION_COLORS[log.action]?.text)}
                       >
-                        {t(`actions.${log.action}` as 'actions.create')}
+                        {actionLabel(log.action)}
                       </Badge>
                       <span className="text-xs text-muted-foreground">{formatDate(log.createdAt)}</span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-medium">{log.userName || log.userId?.slice(0, 8) || '-'}</span>
-                      <span className="text-sm">{t(`resources.${log.resource}` as 'resources.user')}</span>
+                      <span className="text-sm">{resourceLabel(log.resource)}</span>
                     </div>
                     {itemName(log) && (
                       <p className="text-xs text-muted-foreground truncate">{itemName(log)}</p>

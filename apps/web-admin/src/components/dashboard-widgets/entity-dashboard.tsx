@@ -47,9 +47,13 @@ import 'react-grid-layout/css/styles.css';
  * biblioteca guardava qualquer medida, inclusive 0 (aba escondida, pagina trocando),
  * e a central chegou a ficar com metade da largura ate recarregar.
  */
-function ResponsiveGridLayout(props: Omit<ComponentProps<typeof Responsive>, 'width'>) {
+function ResponsiveGridLayout({ growTables, ...props }: Omit<ComponentProps<typeof Responsive>, 'width'> & {
+  /** Blocos do painel: com eles, a lista de registros que fecha o painel desce ate o fim da tela */
+  growTables?: Record<string, unknown>;
+}) {
   const boxRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
+  const [fillRows, setFillRows] = useState(0);
   useEffect(() => {
     const box = boxRef.current;
     if (!box) return;
@@ -57,6 +61,12 @@ function ResponsiveGridLayout(props: Omit<ComponentProps<typeof Responsive>, 'wi
     const measure = () => {
       const w = box.clientWidth;
       if (w > 0) setWidth((prev) => (Math.abs(prev - w) < 1 ? prev : w));
+      if (w > 0) {
+        // Linhas da grade (30px + 12px de espaco) entre o topo da grade e o fim da tela
+        const top = box.getBoundingClientRect().top + window.scrollY;
+        const rows = Math.floor((window.innerHeight - top - GRID_BOTTOM_GAP + 12) / 42);
+        setFillRows((prev) => (prev === rows ? prev : rows));
+      }
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -71,7 +81,34 @@ function ResponsiveGridLayout(props: Omit<ComponentProps<typeof Responsive>, 'wi
       document.removeEventListener('visibilitychange', measure);
     };
   }, []);
-  return <div ref={boxRef} className="w-full min-w-0">{width > 0 && <Responsive {...props} width={width} />}</div>;
+  const { layouts } = props;
+  const grown = useMemo(() => {
+    if (!growTables || !layouts || fillRows <= 0) return layouts;
+    return {
+      ...layouts,
+      ...(layouts.lg && { lg: growBottomTables(layouts.lg, growTables, fillRows) }),
+      ...(layouts.md && { md: growBottomTables(layouts.md, growTables, fillRows) }),
+    };
+  }, [layouts, growTables, fillRows]);
+  return <div ref={boxRef} className="w-full min-w-0">{width > 0 && <Responsive {...props} layouts={grown} width={width} />}</div>;
+}
+
+/** Espaco deixado embaixo da grade (respiro da pagina), em px. */
+const GRID_BOTTOM_GAP = 24;
+
+/**
+ * Tela larga: a lista de registros que fecha o painel (nada embaixo dela) desce ate o fim
+ * da tela. Com a altura salva no painel, a lista mostrava 5 ou 6 linhas e sobrava tela
+ * vazia embaixo. Nunca encolhe; as outras listas ficam com a altura do painel.
+ */
+function growBottomTables<T extends { i: string; x: number; y: number; w: number; h: number }>(items: readonly T[], widgets: Record<string, unknown>, rows: number): T[] {
+  // Numa aba, os blocos podem comecar mais abaixo na grade; a grade os sobe (compactacao)
+  const top = Math.min(...items.map((item) => item.y));
+  return items.map((item) => {
+    if ((widgets[item.i] as { type?: string } | undefined)?.type !== 'data-table') return item;
+    const below = items.some((o) => o !== item && o.y >= item.y + item.h && o.x < item.x + item.w && item.x < o.x + o.w);
+    return below ? item : { ...item, h: Math.max(item.h, rows - (item.y - top)) };
+  });
 }
 
 type EntityFieldLike = { slug: string; name: string; label?: string; type: string };
@@ -361,6 +398,7 @@ export function EntityDashboard({ entitySlug, entityFields, templateId, external
             cols={previewTemplate ? PREVIEW_COLS : GRID_COLS}
             rowHeight={30}
             margin={[12, 12]}
+            growTables={previewTemplate ? undefined : effectiveTemplate.widgets || {}}
             isDraggable={!isNarrow}
             isResizable={!isNarrow}
             draggableHandle=".widget-drag-handle"
@@ -435,6 +473,7 @@ export function EntityDashboard({ entitySlug, entityFields, templateId, external
                 cols={previewTemplate ? PREVIEW_COLS : GRID_COLS}
                 rowHeight={30}
                 margin={[12, 12]}
+                growTables={previewTemplate ? undefined : effectiveTemplate.widgets || {}}
                 isDraggable={!isNarrow}
                 isResizable={!isNarrow}
                 draggableHandle=".widget-drag-handle"

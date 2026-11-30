@@ -78,7 +78,7 @@ export class DeliveryController {
   @ApiOperation({ summary: 'Monta tabelas, painel, cargos e automacao da central de pedidos' })
   setup(@Body() dto: DeliverySetupDto, @CurrentUser() user: CurrentUserType) {
     checkModulePermission(user, 'settings', 'canUpdate');
-    return this.service.setup(user, dto.stores, dto.history !== false);
+    return this.service.setup(user, dto.stores, dto.history === true);
   }
 
   @Post('simulate')
