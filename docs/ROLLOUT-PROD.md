@@ -178,17 +178,37 @@ separado deste deploy.
   (fica assim); SMTP ausente (e-mails continuam sem sair, como hoje).
 - nginx: é um só para prod e dev e lê `nginx/nginx.prod.conf` da pasta da VM. A versão da
   `develop` (microfone e localização liberados) já está no ar desde o #112.
-- Pendências da release de 19/11 que continuam abertas: bucket privado de prod, publicação do
-  PowerSync (6 das 13 tabelas) e `crm-powersync` com as regras de maio.
+- Pendências da release de 19/11 que continuam abertas: bucket privado de prod e publicação do
+  PowerSync (6 das 13 tabelas).
+
+### Conferido em prod em 30/11 (só leitura)
+- **Migrations:** todas aplicadas até `20261202000000_stats_regra_unica`, nenhuma com falha.
+  Faltam só `domain_ownership` e `web_push`.
+- **Empresas:** 7 ativas e 5 suspensas, 21 usuários, ~71,5 mil registros nas ativas (três
+  empresas concentram quase tudo), 296 PDFs com link público (o mesmo de 19/11), nenhum
+  domínio próprio. As contagens por empresa ficam fora do repositório.
+- **Modo sem internet e plano:** nenhuma empresa tem plano, e sem plano todos os recursos ficam
+  ligados. Nenhuma ligou o aplicativo (`settings.app.enabled`). O PowerSync pelo navegador só
+  passa a ser usado quando alguma empresa ligar.
+- **PowerSync de prod:**
+  - Imagem `1.20.5`, de abril, com a tag `:latest`. O compose fixa `1.27.2`, a versão do dev.
+  - Lê `apps/mobile/powersync.yaml` da pasta da VM. Desde o reinício da VM em 23/11, roda as
+    regras atuais (mesmo arquivo do repositório).
+  - Por isso, desde 23/11, o log mostra "Skipping ... not part of powersync publication" para
+    as 7 tabelas que faltam na publicação.
+  - **Sem impacto hoje:** nenhuma empresa ativa tem campo oculto (`EntityDataMasked` só tem
+    linhas das empresas-modelo). Também não há conversa, comando, regra de campo nem chave de
+    equipe nessas empresas.
+  - Replicação ativa (`wal_level=logical`, um slot, sem atraso).
 
 ### A. Conferir prod (só leitura, antes de marcar a data)
-1. `prisma migrate status` contra o banco de prod: devem faltar só as duas migrations acima.
-2. `SELECT tablename FROM pg_publication_tables WHERE pubname = 'powersync';` (esperado: 6
-   tabelas, como em 19/11).
-3. Contagens para comparar depois: empresas ativas, usuários, registros por empresa,
+Feito em 30/11 (resultado acima). Repetir as contagens no dia, logo antes do backup.
+
+1. Migrations aplicadas (`_prisma_migrations`) contra as do repositório.
+2. `SELECT tablename FROM pg_publication_tables WHERE pubname = 'powersync';`
+3. Contagens para comparar depois: empresas ativas, usuários, registros por empresa e
    `PdfGeneration` com link público.
-4. Empresas com o modo sem internet ligado (`settings.app.enabled`) e o plano com `mobile`:
-   são as que usam o PowerSync pelo navegador a partir desta release.
+4. Empresas com o aplicativo ligado (`settings.app.enabled`) e o plano com `mobile`.
 
 Sem ensaio completo desta vez: a migração de dados grande já foi feita em 12/11, e as duas
 migrations só acrescentam. Os passos 8 e 9 (PowerSync e arquivos) já foram ensaiados em 19/11.
@@ -209,10 +229,15 @@ migrations só acrescentam. Os passos 8 e 9 (PowerSync e arquivos) já foram ens
 ### D. PowerSync (fora do horário de uso)
 9. Publicação: `psql ... -v ON_ERROR_STOP=1 -f apps/api/prisma/data-migration/2026-11_powersync_publicacao.sql`
    (acrescenta as 7 tabelas que faltam; reaplicável).
-10. Reiniciar `crm-powersync` para ler a publicação e as regras atuais
-    (`apps/mobile/powersync.yaml`, que a pasta da VM agora tem na versão da `main`).
-    Conferir o log do PowerSync e a sincronização de um usuário de teste, inclusive de um
-    cargo com campo oculto, no app e no navegador (aba de modo sem internet).
+10. `docker restart crm-powersync`. O comando mantém a versão `1.20.5`; trocar de versão fica
+    para outro dia, testando no dev antes. As regras já são as atuais.
+    - Conferir que o log não mostra mais "Skipping ... not part of powersync publication" e
+      que as 7 tabelas entram na cópia inicial.
+    - Se o restart não fizer a cópia das tabelas novas, o PowerSync precisa de uma versão nova
+      das regras: qualquer mudança no `powersync.yaml`, testada antes no dev.
+    - Conferir a sincronização de um usuário de teste no app e no navegador.
+    - Como nenhum cliente usa essas tabelas hoje, este passo pode ficar para outro dia sem
+      prejuízo.
 
 ### E. Arquivos antigos (depois do deploy, sem pressa)
 11. Simular, aplicar e **não** apagar os originais: passos 6 a 8 da release de 19/11
