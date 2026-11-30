@@ -3,6 +3,7 @@ import { useCallback, useMemo } from 'react';
 import { toast } from 'sonner';
 import { dataService, QueryDataParams, EntityDataResponse } from '@/services/data.service';
 import { getErrorMessage } from '@/lib/get-error-message';
+import { isTransientError } from '@/lib/network-retry';
 import { entityKeys } from '@/hooks/use-entities';
 
 export const dataKeys = {
@@ -106,21 +107,29 @@ export function useEntityDataItem(
 interface MutationMessages {
   success?: string;
   error?: string;
+  /** Quem chamou guarda no aparelho quando a rede falha (lib/outbox): sem aviso de erro. */
+  quietNetworkErrors?: boolean;
 }
 
 export function useCreateEntityData(messages?: MutationMessages) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    // `id` vem do formulario: com ele, repetir o envio depois de uma resposta perdida
+    // (fila do aparelho) devolve o registro ja criado em vez de duplicar.
     mutationFn: ({
       entitySlug,
       data,
       parentRecordId,
+      id,
     }: {
       entitySlug: string;
       data: Record<string, unknown>;
       parentRecordId?: string;
-    }) => dataService.create(entitySlug, data, parentRecordId),
+      id: string;
+    }) => dataService.create(entitySlug, data, parentRecordId, id),
+    // Sem rede falha na hora (nao pausa): o formulario guarda na fila do aparelho
+    networkMode: 'always',
     onSuccess: (_, { entitySlug }) => {
       queryClient.invalidateQueries({
         queryKey: dataKeys.list(entitySlug),
@@ -138,6 +147,7 @@ export function useCreateEntityData(messages?: MutationMessages) {
       if (messages?.success) toast.success(messages.success);
     },
     onError: (error: unknown) => {
+      if (messages?.quietNetworkErrors && isTransientError(error)) return;
       toast.error(getErrorMessage(error, messages?.error));
     },
   });
@@ -156,6 +166,8 @@ export function useUpdateEntityData(messages?: MutationMessages) {
       id: string;
       data: Record<string, unknown>;
     }) => dataService.update(entitySlug, id, data),
+    // Sem rede falha na hora (nao pausa): o formulario guarda na fila do aparelho
+    networkMode: 'always',
     onSuccess: (_, { entitySlug, id }) => {
       queryClient.invalidateQueries({
         queryKey: dataKeys.list(entitySlug),
@@ -174,6 +186,7 @@ export function useUpdateEntityData(messages?: MutationMessages) {
       if (messages?.success) toast.success(messages.success);
     },
     onError: (error: unknown) => {
+      if (messages?.quietNetworkErrors && isTransientError(error)) return;
       toast.error(getErrorMessage(error, messages?.error));
     },
   });
@@ -207,6 +220,7 @@ export function useDeleteEntityData(messages?: MutationMessages) {
       if (messages?.success) toast.success(messages.success);
     },
     onError: (error: unknown) => {
+      if (messages?.quietNetworkErrors && isTransientError(error)) return;
       toast.error(getErrorMessage(error, messages?.error));
     },
   });

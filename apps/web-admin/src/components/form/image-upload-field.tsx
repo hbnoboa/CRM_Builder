@@ -1,13 +1,16 @@
 'use client';
 
-import { useState, useRef, useCallback } from 'react';
-import { Upload, X, Image as ImageIcon, FileIcon, Loader2, Camera, ExternalLink } from 'lucide-react';
+import { useState, useRef, useCallback, useEffect } from 'react';
+import { Upload, X, Image as ImageIcon, FileIcon, Loader2, Camera, ExternalLink, CloudOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { api } from '@/lib/api';
 import { toast } from 'sonner';
 import { useTranslations } from 'next-intl';
+import { compressPhoto, getQueuedPhoto, LOCAL_PREFIX, queuePhoto, removeQueuedPhoto, uploadQueuedPhoto } from '@/lib/offline/photo-queue';
+import { isTransientError, retryDelay, waitToRetry } from '@/lib/network-retry';
+import { trackUpload } from '@/lib/pending-uploads';
 
 interface ImageUploadFieldProps {
   value: string | string[];
@@ -30,13 +33,23 @@ interface ImageUploadFieldProps {
   imageSource?: 'camera' | 'gallery' | 'both';
   /** Display size for image previews in pixels */
   imageDisplaySize?: number;
+  /**
+   * Formulario de registro: a foto fica guardada no aparelho na hora ("local://<id>") e
+   * sobe por tras; sem sinal, o registro vai para a fila (lib/outbox) com ela.
+   */
+  offlineOwner?: { tenantId: string; userId: string };
 }
 
 interface UploadingFile {
   id: string;
   name: string;
   progress: number;
+  /** Sem sinal: a foto continua na tela e sobe quando a internet voltar. */
+  waiting?: boolean;
 }
+
+/** Envio travado em sinal ruim: desiste desta tentativa e tenta de novo. */
+const UPLOAD_TIMEOUT_MS = 90_000;
 
 export default function ImageUploadField({
   value,
@@ -50,6 +63,7 @@ export default function ImageUploadField({
   folder = 'uploads',
   imageSource = 'both',
   imageDisplaySize,
+  offlineOwner,
 }: ImageUploadFieldProps) {
   const t = useTranslations('upload');
   const [isDragOver, setIsDragOver] = useState(false);
@@ -65,10 +79,58 @@ export default function ImageUploadField({
   const values: string[] = Array.isArray(value)
     ? value.filter(Boolean)
     : (typeof value === 'string' && value ? [value] : []);
+  // Valor atual para quem termina depois (envio que esperou o sinal voltar): o `values`
+  // da hora em que a foto foi escolhida ja pode estar velho e apagaria outras fotos.
+  const valuesRef = useRef(values);
+  valuesRef.current = values;
+  // Foto guardada no aparelho ("local://"): mostra direto do arquivo guardado
+  const [localUrls, setLocalUrls] = useState<Record<string, string>>({});
+  const localKey = values.filter((v) => v.startsWith(LOCAL_PREFIX)).join('|');
+  useEffect(() => {
+    for (const ref of localKey ? localKey.split('|') : []) {
+      if (localUrls[ref]) continue;
+      void getQueuedPhoto(ref.slice(LOCAL_PREFIX.length)).then((item) => {
+        if (item) setLocalUrls((cur) => (cur[ref] ? cur : { ...cur, [ref]: URL.createObjectURL(item.blob) }));
+      });
+    }
+  }, [localKey, localUrls]);
+  const localUrlsRef = useRef(localUrls);
+  localUrlsRef.current = localUrls;
+  useEffect(() => () => Object.values(localUrlsRef.current).forEach((u) => URL.revokeObjectURL(u)), []);
+
+  // Fechar o formulario cancela os envios pendentes (e a espera pelo sinal).
+  const closed = useRef(new AbortController());
+  useEffect(() => {
+    const controller = new AbortController();
+    closed.current = controller;
+    return () => controller.abort();
+  }, []);
 
   const defaultAccept = mode === 'image'
     ? 'image/jpeg,image/png,image/gif,image/webp,image/svg+xml'
     : 'image/*,video/mp4,video/quicktime,video/webm,video/mpeg,application/pdf,.doc,.docx,.xls,.xlsx,.csv,.txt';
+
+  // Foto guardada no aparelho sobe enquanto o formulario esta aberto e vira o endereco
+  // real. Se a tela fechar antes, a fila (lib/outbox) sobe junto com o registro.
+  const sendInBackground = async (ref: string) => {
+    const { signal } = closed.current;
+    for (let attempt = 0; !signal.aborted; attempt++) {
+      try {
+        const result = await uploadQueuedPhoto(ref.slice(LOCAL_PREFIX.length));
+        if (signal.aborted || !valuesRef.current.includes(ref)) return;
+        const url = result.url;
+        const next = url !== null
+          ? valuesRef.current.map((v) => (v === ref ? url : v))
+          : valuesRef.current.filter((v) => v !== ref);
+        if (result.url === null) toast.error(result.reason || t('uploadError', { name: '' }));
+        valuesRef.current = next;
+        onChange(multiple ? next : next[0] || '');
+        return;
+      } catch {
+        await waitToRetry(retryDelay(attempt), signal);
+      }
+    }
+  };
 
   const handleFiles = useCallback(async (files: FileList | File[]) => {
     let fileArray = Array.from(files);
@@ -97,49 +159,83 @@ export default function ImageUploadField({
       toUpload = fileArray.slice(0, 1);
     }
 
-    const uploadPromises = toUpload.map(async (file) => {
+    const commit = (next: string[]) => {
+      valuesRef.current = next;
+      onChange(multiple ? next : next[next.length - 1] || '');
+    };
+
+    if (offlineOwner && mode === 'image') {
+      // Guarda no aparelho (rapido, sem rede) e ja mostra; o envio vai por tras
+      await Promise.all(toUpload.map(async (file) => {
+        const ref = await trackUpload(queuePhoto(offlineOwner, '', folder, file, 'form'));
+        if (closed.current.signal.aborted) return;
+        const replaced = multiple ? [] : valuesRef.current;
+        commit(multiple ? [...valuesRef.current, ref] : [ref]);
+        for (const old of replaced) if (old.startsWith(LOCAL_PREFIX)) void removeQueuedPhoto(old.slice(LOCAL_PREFIX.length));
+        void sendInBackground(ref);
+      }));
+      return;
+    }
+
+    const setProgress = (uploadId: string, patch: Partial<UploadingFile>) =>
+      setUploading(prev => prev.map(u => u.id === uploadId ? { ...u, ...patch } : u));
+
+    // Sem sinal ou servidor fora a foto nao se perde: fica na tela e tenta de novo ate
+    // subir (como no app). So a recusa do servidor (arquivo invalido etc.) desiste.
+    const upload = async (file: File): Promise<string | null> => {
       const uploadId = Math.random().toString(36).slice(2);
       setUploading(prev => [...prev, { id: uploadId, name: file.name, progress: 0 }]);
-
+      // Foto da camera do celular (ate 12 MP): reduz para subir rapido em sinal fraco.
+      const body = mode === 'image' && file.type === 'image/jpeg' ? await compressPhoto(file) : file;
+      const endpoint = mode === 'image' ? '/upload/image' : '/upload/file';
+      const fieldName = mode === 'image' ? 'image' : 'file';
+      const { signal } = closed.current;
       try {
-        const formData = new FormData();
-        const endpoint = mode === 'image' ? '/upload/image' : '/upload/file';
-        const fieldName = mode === 'image' ? 'image' : 'file';
-        formData.append(fieldName, file);
-        formData.append('folder', folder);
-
-        const response = await api.post(endpoint, formData, {
-          headers: { 'Content-Type': 'multipart/form-data' },
-          onUploadProgress: (progressEvent) => {
-            const pct = progressEvent.total
-              ? Math.round((progressEvent.loaded * 100) / progressEvent.total)
-              : 0;
-            setUploading(prev =>
-              prev.map(u => u.id === uploadId ? { ...u, progress: pct } : u)
-            );
-          },
-        });
-
-        setUploading(prev => prev.filter(u => u.id !== uploadId));
-        return response.data.publicUrl || response.data.url;
+        for (let attempt = 0; !signal.aborted; attempt++) {
+          try {
+            const formData = new FormData();
+            formData.append(fieldName, body, file.name);
+            formData.append('folder', folder);
+            const response = await api.post(endpoint, formData, {
+              headers: { 'Content-Type': 'multipart/form-data' },
+              timeout: UPLOAD_TIMEOUT_MS,
+              signal,
+              onUploadProgress: (progressEvent) => {
+                const pct = progressEvent.total
+                  ? Math.round((progressEvent.loaded * 100) / progressEvent.total)
+                  : 0;
+                setProgress(uploadId, { progress: pct, waiting: false });
+              },
+            });
+            return response.data.publicUrl || response.data.url;
+          } catch (err) {
+            if (!isTransientError(err)) throw err;
+            setProgress(uploadId, { progress: 0, waiting: true });
+            await waitToRetry(retryDelay(attempt), signal);
+          }
+        }
+        return null; // formulario fechado no meio da espera
       } catch (err) {
-        setUploading(prev => prev.filter(u => u.id !== uploadId));
+        if (signal.aborted) return null;
         console.error('Upload error:', err);
         toast.error(t('uploadError', { name: file.name }));
         return null;
+      } finally {
+        setUploading(prev => prev.filter(u => u.id !== uploadId));
       }
-    });
+    };
 
-    const urls = (await Promise.all(uploadPromises)).filter(Boolean) as string[];
-
-    if (multiple) {
-      // Multiple mode: always add to existing
-      onChange([...values, ...urls]);
-    } else {
-      // Single mode: replace with the last uploaded file
-      onChange(urls[urls.length - 1] || values[0] || '');
-    }
-  }, [values, multiple, maxFiles, mode, folder, onChange]);
+    await Promise.all(toUpload.map(async (file) => {
+      const url = await trackUpload(upload(file));
+      if (!url || closed.current.signal.aborted) return;
+      const current = valuesRef.current;
+      // Multiple mode: always add to existing. Single mode: replace.
+      const next = multiple ? [...current, url] : url;
+      valuesRef.current = multiple ? (next as string[]) : [url];
+      onChange(next);
+    }));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [values, multiple, maxFiles, mode, folder, onChange, offlineOwner]);
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -172,6 +268,8 @@ export default function ImageUploadField({
   }, [handleFiles]);
 
   const handleRemove = useCallback((index: number) => {
+    const removed = values[index];
+    if (removed?.startsWith(LOCAL_PREFIX)) void removeQueuedPhoto(removed.slice(LOCAL_PREFIX.length));
     if (multiple) {
       const newValues = values.filter((_, i) => i !== index);
       onChange(newValues);
@@ -218,6 +316,7 @@ export default function ImageUploadField({
   // No local o upload devolve /uploads/... e o <img> resolveria contra o web (:3100),
   // que não serve isso. Em prod as URLs já são absolutas (GCS) → no-op.
   const resolveMediaUrl = (url: string) => {
+    if (url.startsWith(LOCAL_PREFIX)) return localUrls[url] || '';
     if (!url || /^(https?:|data:|blob:)/i.test(url)) return url;
     try {
       const base = (api.defaults.baseURL as string) || process.env.NEXT_PUBLIC_API_URL || '';
@@ -272,6 +371,14 @@ export default function ImageUploadField({
                   className="relative rounded-lg border overflow-hidden bg-muted"
                   style={imageDisplaySize ? { width: imageDisplaySize, height: imageDisplaySize } : { aspectRatio: '1/1', width: '100%', maxWidth: 200 }}
                 >
+                  {url.startsWith(LOCAL_PREFIX) && (
+                    <span className="absolute bottom-1 left-1 z-10 flex items-center gap-1 rounded bg-background/90 px-1.5 py-0.5 text-[10px] text-amber-700 shadow" title={t('savedOnDevice')} data-testid="photo-on-device">
+                      <CloudOff className="h-3 w-3" />{t('savedOnDevice')}
+                    </span>
+                  )}
+                  {!resolveMediaUrl(url) ? (
+                    <div className="flex h-full w-full items-center justify-center"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
+                  ) : (
                   <img
                     src={resolveMediaUrl(url)}
                     alt={`Arquivo ${index + 1}`}
@@ -288,6 +395,7 @@ export default function ImageUploadField({
                       im.parentElement?.appendChild(icon);
                     }}
                   />
+                  )}
                   <div className="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-10">
                     <a
                       href={resolveMediaUrl(url)}
@@ -353,7 +461,9 @@ export default function ImageUploadField({
             <div key={u.id} className="flex items-center gap-2 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" />
               <span className="truncate flex-1">{u.name}</span>
-              <span className="text-xs">{u.progress}%</span>
+              {u.waiting
+                ? <span className="text-xs text-amber-600">{t('waitingNetwork')}</span>
+                : <span className="text-xs">{u.progress}%</span>}
               <div className="w-16 h-1.5 bg-muted rounded-full overflow-hidden">
                 <div
                   className="h-full bg-primary rounded-full transition-all"

@@ -2,7 +2,7 @@
 
 import { TrackingLinkButton } from '@/components/site/tracking-link-button';
 import { ClientPortalButton } from './client-portal-button';
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { Loader2, Star, Eye, EyeOff, Play, Pause, Square, Clock, AlertTriangle, CheckCircle, XCircle, X, Plus } from 'lucide-react';
 import { withoutSystemFields } from '@/lib/system-fields';
 import { useTranslations } from 'next-intl';
@@ -21,6 +21,12 @@ import { SearchableSelect } from '@/components/ui/searchable-select';
 import type { SelectOption } from '@/components/ui/searchable-select';
 import { useCreateEntityData, useUpdateEntityData } from '@/hooks/use-data';
 import { usePermissions } from '@/hooks/use-permissions';
+import { usePendingUploads } from '@/lib/pending-uploads';
+import { enqueue, withUploadedPhotos } from '@/lib/outbox';
+import { isTransientError } from '@/lib/network-retry';
+import { getErrorMessage } from '@/lib/get-error-message';
+import { useAuthStore } from '@/stores/auth-store';
+import { toast } from 'sonner';
 import { useTenant } from '@/stores/tenant-context';
 import { api } from '@/lib/api';
 import { useQuery } from '@tanstack/react-query';
@@ -115,6 +121,8 @@ function applyCepMask(value: string) {
 
 function applyPhoneMask(value: string) {
   const digits = value.replace(/\D/g, '');
+  // 0800/0300: sem DDD
+  if (digits.startsWith('0')) return digits.slice(0, 11).replace(/^(\d{4})(\d)/, '$1 $2').replace(/^(\d{4} \d{3})(\d)/, '$1 $2');
   if (digits.length <= 10) return digits.replace(/(\d{2})(\d)/, '($1) $2').replace(/(\d{4})(\d)/, '$1-$2');
   return digits.replace(/(\d{2})(\d)/, '($1) $2').replace(/(\d{5})(\d)/, '$1-$2').replace(/(-\d{4})\d+?$/, '$1');
 }
@@ -171,9 +179,19 @@ export function RecordFormFields({
   const tPlaceholders = useTranslations('placeholders');
   const tValidation = useTranslations('validation');
   const isEditing = !!record;
-  const createRecord = useCreateEntityData({ success: isEditing ? t('toast.updated') : t('toast.created') });
-  const updateRecord = useUpdateEntityData({ success: t('toast.updated') });
-  const { tenantId, effectiveTenantId } = useTenant();
+  const createRecord = useCreateEntityData({ success: isEditing ? t('toast.updated') : t('toast.created'), quietNetworkErrors: true });
+  const updateRecord = useUpdateEntityData({ success: t('toast.updated'), quietNetworkErrors: true });
+  // Id do registro novo gerado aqui: se a resposta do salvar se perder (sinal caiu na
+  // volta), a nova tentativa recebe o mesmo registro em vez de criar outro.
+  const newRecordId = useRef('');
+  if (!newRecordId.current) newRecordId.current = crypto.randomUUID();
+  // Foto ainda sendo guardada: salvar agora deixaria a foto de fora do registro.
+  const uploadsBusy = usePendingUploads() > 0;
+  const [queueing, setQueueing] = useState(false);
+  const { tenantId, effectiveTenantId, tenant } = useTenant();
+  const userId = useAuthStore((st) => st.user?.id);
+  // Dono da fila do aparelho (fotos guardadas e registros salvos sem internet)
+  const owner = useMemo(() => (tenant?.id && userId ? { tenantId: tenant.id, userId } : undefined), [tenant?.id, userId]);
   const { hasEntityAction, isAdmin, getHiddenFields, getReadOnlyFields } = usePermissions();
   const hiddenByRole = getHiddenFields(entity.slug);
   const readOnlyByRole = getReadOnlyFields(entity.slug);
@@ -608,6 +626,7 @@ export function RecordFormFields({
     // stopPropagation impede o bubble; o guard ignora submits que não são deste form.
     e.stopPropagation();
     if (e.target !== e.currentTarget) return;
+    if (uploadsBusy) return;
     if (!validateForm()) return;
 
     const processedData: Record<string, unknown> = {};
@@ -628,7 +647,8 @@ export function RecordFormFields({
         try {
           const res = await fetch(
             `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json&addressdetails=1`,
-            { headers: { 'Accept-Language': 'pt-BR,pt,en', 'User-Agent': 'CRM-Builder/1.0' } }
+            // Sinal ruim: o endereco e opcional, nao pode segurar o salvar.
+            { headers: { 'Accept-Language': 'pt-BR,pt,en', 'User-Agent': 'CRM-Builder/1.0' }, signal: AbortSignal.timeout(5000) }
           );
           const data = await res.json();
           if (data?.address) {
@@ -673,25 +693,71 @@ export function RecordFormFields({
       }
     });
 
+    // Sem internet, ou a conexao caiu no meio: guarda no aparelho e libera a tela. A fila
+    // (lib/outbox) sobe sozinha quando a internet volta, igual ao app do celular.
+    const queue = async () => {
+      if (!owner) return false;
+      await enqueue(owner, {
+        op: isEditing && record ? 'update' : 'create',
+        entitySlug: entity.slug,
+        entityName: entity.name,
+        recordId: isEditing && record ? record.id : newRecordId.current,
+        parentRecordId: isEditing ? undefined : parentRecordId,
+        data: processedData,
+      });
+      if (!isEditing) newRecordId.current = crypto.randomUUID();
+      toast.info(t('savedOnDevice'));
+      onDirtyChange?.(false);
+      onSubmitted?.(undefined);
+      onSuccess?.();
+      return true;
+    };
+    const canQueue = !!owner && !submitOverride;
+
     try {
+      setQueueing(true);
+      if (canQueue && typeof navigator !== 'undefined' && !navigator.onLine) {
+        await queue();
+        return;
+      }
+      let data = processedData;
+      try {
+        // Fotos guardadas no aparelho sobem antes (ou ja subiram e so trocam pelo endereco)
+        const resolved = await withUploadedPhotos(processedData);
+        data = resolved.data;
+        resolved.warnings.forEach((w) => toast.error(w));
+      } catch (error) {
+        if (canQueue && (isTransientError(error) || !(error as { response?: unknown })?.response)) { await queue(); return; }
+        toast.error(getErrorMessage(error));
+        throw error;
+      }
       let saved: { id: string } | undefined;
-      if (isEditing && record) {
-        await updateRecord.mutateAsync({ entitySlug: entity.slug, id: record.id, data: processedData });
-        saved = { id: record.id };
-      } else if (submitOverride) {
-        // Save delegado (ex.: comando de chat cria via executeCommand + posta card).
-        await submitOverride(processedData);
-      } else {
-        const created = await createRecord.mutateAsync({ entitySlug: entity.slug, data: processedData, parentRecordId });
-        saved = created?.id ? { id: created.id } : undefined;
+      try {
+        if (isEditing && record) {
+          await updateRecord.mutateAsync({ entitySlug: entity.slug, id: record.id, data });
+          saved = { id: record.id };
+        } else if (submitOverride) {
+          // Save delegado (ex.: comando de chat cria via executeCommand + posta card).
+          await submitOverride(data);
+        } else {
+          const created = await createRecord.mutateAsync({ entitySlug: entity.slug, data, parentRecordId, id: newRecordId.current });
+          saved = created?.id ? { id: created.id } : undefined;
+          newRecordId.current = crypto.randomUUID();
+        }
+      } catch (error) {
+        if (canQueue && isTransientError(error)) { await queue(); return; }
+        if (isTransientError(error)) toast.error(getErrorMessage(error));
+        throw error;
       }
       onDirtyChange?.(false);
       onSubmitted?.(saved);
       onSuccess?.();
-    } catch (error) { /* handled by hook */ }
+    } catch (error) { /* handled by hook */ } finally {
+      setQueueing(false);
+    }
   };
 
-  const isLoading = createRecord.isPending || updateRecord.isPending;
+  const isLoading = queueing || createRecord.isPending || updateRecord.isPending;
 
   // ─── Evaluate visibleIf conditions ──────────────────────────────────────
   const evaluateCondition = useCallback((condition: { field: string; operator: string; value: unknown }): boolean => {
@@ -786,7 +852,7 @@ export function RecordFormFields({
       <Label htmlFor={field.slug} className={isFieldDisabled ? 'opacity-60' : ''}>
         {field.label || field.name}
         {fieldRequired && <span className="text-destructive ml-1">*</span>}
-        {isFieldDisabled && <span className="text-muted-foreground ml-1 text-xs">(readonly)</span>}
+        {isFieldDisabled && <span className="text-muted-foreground ml-1 text-xs">({tCommon('readOnly')})</span>}
       </Label>
     );
     const errorEl = error ? <p className="text-sm text-destructive">{error}</p> : null;
@@ -1146,6 +1212,7 @@ export function RecordFormFields({
               imageSource={field.type === 'image' ? field.imageSource : undefined}
               imageDisplaySize={field.type === 'image' ? field.imageDisplaySize : undefined}
               disabled={isFieldDisabled}
+              offlineOwner={owner}
             />
             {helpEl}{errorEl}
           </div>
@@ -1752,9 +1819,9 @@ export function RecordFormFields({
           )}
           <Button type="button" variant="outline" onClick={() => onCancel?.()}>{tCommon('cancel')}</Button>
           {!isLocked && !readOnly && (
-            <Button type="submit" disabled={isLoading || !entity.fields?.length}>
-              {isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {isLoading ? tCommon('saving') : isEditing ? tCommon('save') : tCommon('create')}
+            <Button type="submit" disabled={isLoading || uploadsBusy || !entity.fields?.length}>
+              {(isLoading || uploadsBusy) && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {isLoading ? tCommon('saving') : uploadsBusy ? t('waitingUploads') : isEditing ? tCommon('save') : tCommon('create')}
             </Button>
           )}
         </DialogFooter>

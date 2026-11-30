@@ -145,3 +145,54 @@
 .site-editable { outline: 1px dashed transparent; outline-offset: -2px; }
 .site-editable:hover { outline-color: rgb(56 189 248 / 0.7); }
 .site-editable-on, .site-editable-on:hover { outline: 2px solid rgb(14 165 233); }
+
+/* ── Aplicativo instalado (PWA): cara de app, como o app do celular ──────────
+   Vale so quando a pagina abre instalada (classe .pwa-app no container). */
+.pwa-app {
+  /* Cantos um pouco mais arredondados (botoes, campos, menus) */
+  --radius: 0.75rem;
+}
+.pwa-app main {
+  /* Conteudo nao fica escondido atras da barra de abas */
+  padding-bottom: calc(5rem + env(safe-area-inset-bottom));
+}
+/* Cartoes com o canto do app (16px) */
+.pwa-app .rounded-xl { border-radius: 1rem; }
+/* Campos preenchidos, como no app */
+.pwa-app input:not([type='checkbox']):not([type='radio']),
+.pwa-app textarea,
+.pwa-app select {
+  background-color: hsl(var(--muted) / 0.6);
+}
+/* Letras e toques maiores, espacos mais justos (compacto, como o app Flutter) */
+.pwa-app .text-\[10px\] { font-size: 0.75rem; }
+.pwa-app .text-\[11px\] { font-size: 0.75rem; }
+.pwa-app .text-xs { font-size: 0.8125rem; line-height: 1.125rem; }
+.pwa-app .text-sm { font-size: 0.9375rem; line-height: 1.375rem; }
+.pwa-app :is(button, a, input, select).h-9 { height: 2.5rem; }
+.pwa-app :is(button, a).h-9.w-9 { width: 2.5rem; }
+.pwa-app main { padding-inline: 0.75rem; padding-top: 0.75rem; }
+/* Modo app: o "puxar para atualizar" e o nosso (PullToRefresh), nao o do navegador */
+html:has(.pwa-app:not(.pwa-no-tabs)), body:has(.pwa-app:not(.pwa-no-tabs)) { overscroll-behavior-y: none; }
+/* Gestao no celular: mesma cara, mas sem a barra de abas embaixo */
+.pwa-no-tabs main { padding-bottom: calc(1rem + env(safe-area-inset-bottom)); }
+
+/*
+ * Celular: campos com no minimo 16px. Abaixo disso o iPhone (Safari) da zoom
+ * sozinho ao tocar no campo e a pagina "pula" — um dos motivos de parecer que
+ * o site nao foi feito para celular. Vale no site publico, no login e no painel.
+ */
+@media (max-width: 767.98px) {
+  input:not([type='checkbox']):not([type='radio']),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+/* Central (quadro de cartoes): a sombra de onde o cartao vai cair era vermelha (padrao da biblioteca) e parecia erro */
+.kanban-grid .react-grid-item.react-grid-placeholder {
+  background: hsl(var(--primary));
+  opacity: 0.15;
+  border-radius: 0.75rem;
+}

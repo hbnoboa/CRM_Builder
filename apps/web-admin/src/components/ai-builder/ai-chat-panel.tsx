@@ -9,6 +9,7 @@ import { Textarea } from '@/components/ui/textarea';
 import api from '@/lib/api';
 import { getErrorMessage } from '@/lib/get-error-message';
 import { cn } from '@/lib/utils';
+import { VoiceButton } from '@/components/voice/voice-button';
 import type { AiChatMessage } from '@/hooks/use-ai-builder';
 
 /**
@@ -213,6 +214,7 @@ export function AiChatPanel({ messages, pending, hasResult, onSend, subtitle, ex
               <Lock className="h-3 w-3" /> {privacyNote ?? 'A IA vê só os nomes das tabelas e campos, nunca os seus registros.'}
             </p>
             <span className={cn('flex shrink-0 items-center gap-1.5', allowImages && 'justify-end')}>
+              <VoiceButton value={input} onChange={setInput} disabled={pending || disabled} />
               {allowImages && (
                 <>
                   <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple className="hidden" data-testid="ai-image-input"
@@ -275,7 +277,7 @@ export function isNarrowScreen(): boolean {
  * Conversa ao lado da proposta no computador; no celular, uma de cada vez
  * ("Conversa" / "Proposta"), indo para a proposta quando a IA responde.
  */
-export function AiBuilderLayout({ chat, preview, reply, hasResult, wide, forceTab }: {
+export function AiBuilderLayout({ chat, preview, reply, hasResult, wide, forceTab, previewLabel, previewAlways }: {
   chat: ReactNode;
   preview: ReactNode;
   /** Ultima resposta da IA, repetida acima da proposta no celular. */
@@ -285,6 +287,10 @@ export function AiBuilderLayout({ chat, preview, reply, hasResult, wide, forceTa
   wide?: boolean;
   /** Troca a aba do celular de fora (ex.: o tutorial mostrando a proposta). */
   forceTab?: { tab: 'chat' | 'preview'; n: number };
+  /** Nome da aba da proposta no celular (padrao "Proposta"). */
+  previewLabel?: string;
+  /** A aba da proposta ja abre antes da primeira resposta (construtor: o sistema todo). */
+  previewAlways?: boolean;
 }) {
   const [tab, setTab] = useState<'chat' | 'preview'>('chat');
   useEffect(() => {
@@ -301,11 +307,11 @@ export function AiBuilderLayout({ chat, preview, reply, hasResult, wide, forceTa
           <button
             key={t}
             type="button"
-            disabled={t === 'preview' && !hasResult}
+            disabled={t === 'preview' && !hasResult && !previewAlways}
             onClick={() => setTab(t)}
             className={cn('rounded-md py-2 text-sm font-medium transition-colors disabled:opacity-40', tab === t ? 'bg-background shadow-sm' : 'text-muted-foreground')}
           >
-            {t === 'chat' ? 'Conversa' : 'Proposta'}
+            {t === 'chat' ? 'Conversa' : previewLabel ?? 'Proposta'}
           </button>
         ))}
       </div>

@@ -70,7 +70,8 @@
     "typeCustomValue": "Type a custom value",
     "columns": "Columns",
     "export": "Export",
-    "import": "Import"
+    "import": "Import",
+    "readOnly": "read only"
   },
   "metadata": {
     "title": "CRM Builder - Admin Panel",
@@ -167,7 +168,14 @@
     "themeDark": "Dark",
     "themeSystem": "System",
     "adminArea": "Admin area",
-    "backToOperation": "Back to operation"
+    "backToOperation": "Back to operation",
+    "more": "More",
+    "back": "Back",
+    "appNav": {
+      "dashboard": "Dashboard",
+      "data": "Data",
+      "chat": "Chat"
+    }
   },
   "roles": {
     "ADMIN": "Administrator",
@@ -679,7 +687,11 @@
       "createdAddChildren": "Record created. You can now add {name} to it.",
       "unsavedLeave": "This record has unsaved changes. Leave anyway?",
       "inside": "Inside"
-    }
+    },
+    "selectRecord": "Select record",
+    "cardTitleFallback": "Record",
+    "waitingUploads": "Preparing photos...",
+    "savedOnDevice": "No internet: saved on this device. It will upload when the connection returns."
   },
   "rolesPage": {
     "title": "Roles",
@@ -990,7 +1002,8 @@
       "language": "Language",
       "theme": "Theme",
       "security": "Security",
-      "privacy": "Privacy"
+      "privacy": "Privacy",
+      "offline": "Offline"
     },
     "profile": {
       "title": "Profile",
@@ -1165,7 +1178,9 @@
     "pasteUrlButton": "Paste URL",
     "takePhoto": "Take photo",
     "takePhotoHint": "Use the device camera to capture an image",
-    "onlyImages": "Only image files are allowed"
+    "onlyImages": "Only image files are allowed",
+    "waitingNetwork": "No internet, will upload when signal returns",
+    "savedOnDevice": "Saved on this device"
   },
   "placeholders": {
     "email": "email@example.com",
@@ -1216,7 +1231,8 @@
     "deleteConfirm": {
       "title": "Delete record?",
       "message": "Are you sure you want to delete this {name} record? It goes to the trash and can be restored."
-    }
+    },
+    "loadMore": "Load more ({shown} of {total})"
   },
   "arrayField": {
     "placeholder": "Type and press Enter...",
@@ -1432,7 +1448,9 @@
     "overdue": "{days, plural, one {# day late} other {# days late}}",
     "dueToday": "due today",
     "dueTomorrow": "due tomorrow",
-    "dueIn": "in {days} days"
+    "dueIn": "in {days} days",
+    "tabToday": "My day",
+    "tabBuild": "Build"
   },
   "platform": {
     "brand": "Platform console",
@@ -1790,6 +1808,11 @@
           "published": "published an announcement",
           "unpublished": "unpublished an announcement",
           "deleted": "deleted an announcement"
+        },
+        "domain": {
+          "registered": "registered the domain",
+          "failed": "domain registration failed",
+          "cancelled": "cancelled the domain order"
         }
       }
     },
@@ -2064,6 +2087,14 @@
         "slug": "Address in the system",
         "domain": "Custom domain",
         "noDomain": "None"
+      },
+      "app": {
+        "title": "App",
+        "description": "Install the system as an app on phones and computers, with your company name, logo and color. No app store needed: it installs from the browser.",
+        "enable": "Allow installing as an app",
+        "enableHint": "\"Install app\" shows up in everyone's menu. It needs internet to work, like the system in the browser.",
+        "shortName": "Name under the icon",
+        "shortNameHint": "Up to 20 characters. Empty uses the company name."
       }
     },
     "entities": {
@@ -2079,7 +2110,8 @@
       "tabs": {
         "keys": "API keys",
         "webhooks": "Webhooks",
-        "automations": "Automations"
+        "automations": "Automations",
+        "apps": "Connected apps"
       },
       "keys": {
         "title": "API keys",
@@ -2170,6 +2202,12 @@
           "SCHEDULE": "scheduled",
           "MANUAL": "manual"
         }
+      },
+      "tabHints": {
+        "apps": "Connects the company to ready-made apps such as iFood and 99Food: click Connect, authorize it in the app and data flows both ways on its own.",
+        "webhooks": "The system notifies another system when something happens here (record created, changed, deleted). You enter the address that receives the notice.",
+        "keys": "For another system to access ours and read or write records (a website, an ERP, a spreadsheet). The key acts with the role you choose.",
+        "automations": "All table automations in one place: when something happens, the system notifies someone, sends an e-mail or fills in a field on its own."
       }
     },
     "security": {
@@ -2424,11 +2462,21 @@
     "channelsHint": "Notices always stay in the bell.",
     "popups": "On-screen notices",
     "popupsHint": "Show a notice in the corner of the screen when something new arrives.",
-    "push": "Phone notification",
-    "pushHint": "Send to the mobile app (it must be installed and signed in).",
+    "push": "Push notifications",
+    "pushHint": "Record alerts on the mobile app and on devices with notifications turned on.",
     "tablesTitle": "Tables",
     "tablesHint": "Turn off the tables you don't want to follow.",
-    "noTables": "No tables available."
+    "noTables": "No tables available.",
+    "device": {
+      "label": "Notifications on this device",
+      "hint": "Get this company's alerts here, even with the system closed.",
+      "unsupported": "This browser cannot receive notifications.",
+      "ios-install": "On iPhone, install the app first (Share › Add to Home Screen) and turn it on from there.",
+      "blocked": "Notifications are blocked in this browser. Allow them in the site settings and come back.",
+      "enabled": "Notifications turned on for this device",
+      "disabled": "Notifications turned off for this device",
+      "denied": "The browser did not allow notifications."
+    }
   },
   "support": {
     "title": "Support",
@@ -2721,5 +2769,95 @@
     "page": "Page {page} of {total}",
     "previous": "Previous",
     "next": "Next"
+  },
+  "appInstall": {
+    "menu": "Install app",
+    "title": "Install the app",
+    "description": "The system gets its own icon on the home screen and opens full screen.",
+    "ios": {
+      "step1": "Tap Share in the Safari toolbar.",
+      "step2": "Choose \"Add to Home Screen\" and tap Add.",
+      "note": "On iPhone, installing only works from Safari."
+    },
+    "other": {
+      "step1": "Open the browser menu (⋮) and choose \"Install app\" or \"Add to home screen\".",
+      "note": "If the option is missing, the app may already be installed on this device."
+    }
+  },
+  "offline": {
+    "notEnabledTitle": "Offline mode is off on this device",
+    "notEnabledHint": "While online, turn it on in Settings › Offline to download the data to this device.",
+    "openSettings": "Open Settings",
+    "back": "Back",
+    "backToSystem": "Back to the system",
+    "statusOffline": "Offline: saving on this device",
+    "statusSyncing": "Syncing…",
+    "statusFirstSync": "Downloading data…",
+    "statusSynced": "Up to date with the server",
+    "pending": "{n, plural, one {# change to send} other {# changes to send}}",
+    "rejected": "{n, plural, one {# change was not accepted by the server} other {# changes were not accepted by the server}}",
+    "opening": "Opening the device data…",
+    "noTables": "No tables on this device yet.",
+    "noRecords": "No records found.",
+    "new": "New",
+    "newOf": "New in {name}",
+    "search": "Search",
+    "more": "Show more",
+    "untitled": "(untitled)",
+    "yes": "Yes",
+    "no": "No",
+    "save": "Save",
+    "cancel": "Cancel",
+    "delete": "Delete",
+    "confirmDelete": "Delete this record?",
+    "required": "Fill in: {fields}",
+    "chooseParent": "Choose the {parent} record.",
+    "savedOnline": "Saved.",
+    "savedOffline": "Saved on this device. It will be sent when you are online.",
+    "deletedOnline": "Deleted.",
+    "deletedOffline": "Deleted on this device. It will be sent when you are online.",
+    "onlyOnline": "Edit this field when online.",
+    "willSync": "Offline: changes stay on this device and are sent when the connection is back.",
+    "settings": {
+      "title": "Use offline",
+      "description": "Downloads the records you can see to this device. Without a connection, the system opens in field mode: look up, create and edit records. Changes are sent when you are back online.",
+      "enable": "Use offline on this device",
+      "enableHint": "Uses device storage (depends on the number of records). Photos, attachments and special fields need internet.",
+      "downloading": "Downloading the data to this device…",
+      "syncing": "Syncing…",
+      "ready": "Ready to use offline.",
+      "stats": "{records} records on this device · {pending} to send",
+      "storage": "{size} used",
+      "lastSync": "updated {when}",
+      "open": "Open offline mode",
+      "enabled": "Downloading the data. You can keep using the system.",
+      "disabled": "Data removed from this device.",
+      "failed": "Could not turn on offline mode.",
+      "confirmOffPending": "{n} changes and {photos} photos have not been sent yet and will be lost. Turn off anyway?"
+    },
+    "photosPending": "{n, plural, one {# photo to send} other {# photos to send}}",
+    "photosFailed": "{n, plural, one {# photo was not accepted by the server} other {# photos were not accepted by the server}}",
+    "photoSaved": "Photo saved (shows when online).",
+    "photoQueued": "On this device",
+    "removePhoto": "Remove photo",
+    "takePhoto": "Take photo",
+    "retakePhoto": "Take another",
+    "add": "Add",
+    "needsOnline": "Needs internet: {fields}. Save after connecting."
+  },
+  "appTables": {
+    "title": "Data",
+    "search": "Search table",
+    "empty": "No tables.",
+    "records": "{count, number} records",
+    "pickTable": "Select a table",
+    "fields": "{count, plural, one {# field} other {# fields}}",
+    "other": "Other"
+  },
+  "outbox": {
+    "waiting": "{n, plural, one {1 change saved on this device. It will upload when the internet returns.} other {# changes saved on this device. They will upload when the internet returns.}}",
+    "sending": "{n, plural, one {Uploading 1 change saved on this device...} other {Uploading # changes saved on this device...}}",
+    "rejected": "{name}: the server rejected the change ({error}).",
+    "discard": "Discard"
   }
 }

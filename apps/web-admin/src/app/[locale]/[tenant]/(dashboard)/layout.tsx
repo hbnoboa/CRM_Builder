@@ -34,13 +34,20 @@ import { useEntitiesGrouped } from '@/hooks/use-entities';
 import { TenantProvider, useTenant } from '@/stores/tenant-context';
 import { NotificationProvider } from '@/providers/notification-provider';
 import { TenantThemeProvider } from '@/providers/tenant-theme-provider';
+import { AppInstall } from '@/components/pwa/app-install';
+import { OfflineBackgroundSync } from '@/components/offline/offline-background-sync';
+import { OutboxBanner, OutboxHost } from '@/components/offline/outbox-sync';
 import { ImpersonationBanner } from '@/components/impersonation-banner';
 import { OperationalShell } from '@/components/layout/operational-shell';
 import { GestaoShell } from '@/components/layout/gestao-shell';
 import { cn } from '@/lib/utils';
 import { EntityNavItem } from '@/components/layout/entity-nav-item';
-import { CommandMenu, ShellTopbar, SidebarBrand, navItemClass } from '@/components/layout/shell-parts';
+import { AppTopbar, CommandMenu, ShellTopbar, SidebarBrand, navItemClass } from '@/components/layout/shell-parts';
 import { TrialBanner, useTenantFeatures } from '@/components/subscription/subscription-widgets';
+import { useStandalone, useIsMobile } from '@/hooks/use-standalone';
+import { AppBottomNav } from '@/components/pwa/app-bottom-nav';
+import { AppChromeContext, useAppFrame } from '@/components/pwa/app-chrome';
+import { PullToRefresh } from '@/components/pwa/pull-to-refresh';
 import { AnnouncementsBanner } from '@/components/announcements/announcements-banner';
 import type { FeatureKey } from '@/types/platform';
 
@@ -81,6 +88,11 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
   const { hasModuleAccess, hasModulePermission, getDefaultRoute, isOperationalSurface, canAccessAdminArea, canAccessAdminSection, canUseTrash } = usePermissions();
   const { tenant, effectiveTenantId } = useTenant();
   const features = useTenantFeatures();
+  const standalone = useStandalone();
+  const isMobile = useIsMobile();
+  // Cara de app (abas embaixo, toques maiores) quando instalado OU em tela de celular
+  const appMode = standalone || isMobile;
+  const frame = useAppFrame(appMode, pathname);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -172,7 +184,7 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
     // A visibilidade interna (ex.: canais do chat por tabela) é checada lá dentro.
     // Suporte: qualquer pessoa abre chamado. Lixeira: a API só lista o que a pessoa pode excluir.
     // Perfil e configurações são da PRÓPRIA conta (senha, 2 etapas, avisos, privacidade).
-    const ALWAYS_ALLOWED = ['home', 'chat', 'support', 'trash', 'profile', 'settings'];
+    const ALWAYS_ALLOWED = ['home', 'chat', 'support', 'trash', 'profile', 'settings', 'tabelas'];
     if (segment && !ALWAYS_ALLOWED.includes(segment) && !hasModuleAccess(segment)) {
       const defaultRoute = getDefaultRoute();
       if (defaultRoute !== `/${segment}`) {
@@ -243,15 +255,16 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
   // proprio (slim, identidade "Operacional"), nao o console de admin. O guard de
   // rota acima ja redireciona URLs admin digitadas na mao para a home deles.
   if (pathname === '/gestao' || pathname.startsWith('/gestao/')) {
-    return <GestaoShell>{children}</GestaoShell>;
+    return <GestaoShell><OutboxBanner />{children}</GestaoShell>;
   }
 
   if (isOperationalSurface) {
-    return <OperationalShell>{children}</OperationalShell>;
+    return <OperationalShell><OutboxBanner />{children}</OperationalShell>;
   }
 
   return (
-    <div className="min-h-screen bg-background pt-[var(--banner-h,0px)]">
+    <AppChromeContext.Provider value={frame.ctx}>
+    <div className={cn('min-h-screen bg-background pt-[var(--banner-h,0px)]', appMode && 'pwa-app')}>
       {sidebarOpen && (
         <div
           className="fixed inset-0 z-40 bg-black/50 lg:hidden"
@@ -535,7 +548,11 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
       </aside>
 
       <div className={cn('transition-all duration-200', sidebarCollapsed ? 'lg:pl-16' : 'lg:pl-64')}>
-        <ShellTopbar onOpenSidebar={() => setSidebarOpen(true)} onOpenSearch={() => setSearchOpen(true)} />
+        {appMode ? (
+          <AppTopbar title={frame.title} onBack={frame.onBack} onOpenSidebar={() => setSidebarOpen(true)} onOpenSearch={() => setSearchOpen(true)} />
+        ) : (
+          <ShellTopbar onOpenSidebar={() => setSidebarOpen(true)} onOpenSearch={() => setSearchOpen(true)} />
+        )}
         <CommandMenu
           open={searchOpen}
           onOpenChange={setSearchOpen}
@@ -558,10 +575,22 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
         <AnnouncementsBanner />
         <TrialBanner />
         <main className="mx-auto w-full max-w-[1600px] p-4 md:p-6 lg:p-8">
+          <OutboxBanner />
           {children}
         </main>
       </div>
+      {appMode && (
+        <>
+          <PullToRefresh />
+          <AppBottomNav
+            showDashboard={hasModuleAccess('dashboard')}
+            showData={hasModuleAccess('data')}
+            showChat={!!features.chat && hasModuleAccess('chat')}
+          />
+        </>
+      )}
     </div>
+    </AppChromeContext.Provider>
   );
 }
 
@@ -573,6 +602,9 @@ export default function DashboardLayout({
   return (
     <TenantProvider>
       <TenantThemeProvider>
+        <AppInstall />
+        <OfflineBackgroundSync />
+        <OutboxHost />
         <NotificationProvider>
           <ImpersonationBanner />
           <DashboardContent>{children}</DashboardContent>

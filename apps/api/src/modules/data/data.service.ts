@@ -107,9 +107,46 @@ interface EntityField {
   relatedDisplayField?: string;
 }
 
+export type RecordUpdateListener = (change: {
+  tenantId: string; entity: Entity; recordId: string;
+  previous: Record<string, unknown>; current: Record<string, unknown>; user: CurrentUser;
+}) => unknown;
+
+export type RecordCreateListener = (change: {
+  tenantId: string; entity: Entity; recordId: string; current: Record<string, unknown>; user: CurrentUser;
+}) => unknown;
+
+export type RecordDeleteListener = (change: {
+  tenantId: string; entity: Entity; recordId: string; previous: Record<string, unknown>; user: CurrentUser;
+}) => unknown;
+
 @Injectable()
 export class DataService {
   private readonly logger = new Logger(DataService.name);
+  private readonly updateListeners: RecordUpdateListener[] = [];
+  private readonly createListeners: RecordCreateListener[] = [];
+  private readonly deleteListeners: RecordDeleteListener[] = [];
+
+  /** Avisa outro modulo quando uma pessoa altera um registro (ex.: pedido do iFood aceito no painel). */
+  onRecordUpdated(listener: RecordUpdateListener) {
+    this.updateListeners.push(listener);
+  }
+
+  /** Avisa outro modulo quando uma pessoa cria um registro (ex.: item do cardapio que vai para o iFood). */
+  onRecordCreated(listener: RecordCreateListener) {
+    this.createListeners.push(listener);
+  }
+
+  /** Avisa outro modulo quando uma pessoa manda um registro para a Lixeira. */
+  onRecordDeleted(listener: RecordDeleteListener) {
+    this.deleteListeners.push(listener);
+  }
+
+  private emitListeners<T>(listeners: Array<(change: T) => unknown>, change: T) {
+    for (const listener of listeners) {
+      Promise.resolve(listener(change)).catch((err) => this.logger.error(`Erro no ouvinte de alteracao: ${(err as Error).message}`));
+    }
+  }
 
   constructor(
     private prisma: PrismaService,
@@ -377,6 +414,10 @@ export class DataService {
       currentUser,
     );
 
+    this.emitListeners(this.createListeners, {
+      tenantId: targetTenantId, entity: entity as Entity, recordId: record.id, current: dataWithComputedFields as Record<string, unknown>, user: currentUser,
+    });
+
     return { ...record, data: omitFields(record.data, hiddenFieldSlugs(fieldPerms)) };
   }
 
@@ -388,21 +429,10 @@ export class DataService {
     // Verificar permissao de leitura na entidade
     await this.checkEntityPermission(currentUser, entitySlug, 'canRead');
 
-    // Campo oculto para o cargo nao filtra nem ordena (senao daria para deduzir o valor)
+    // Campo oculto para o cargo nao ordena (senao daria para deduzir o valor). Filtro e
+    // busca por campo oculto ja sao barrados no buildWhere.
     const hiddenForRole = hiddenFieldSlugs(await this.customRoleService.getFieldPermissions(currentUser.id, entitySlug, currentUser.tenantId));
-    if (hiddenForRole.size > 0) {
-      const slugsOf = (json?: string): string[] => {
-        if (!json) return [];
-        try {
-          const parsed = JSON.parse(json) as unknown;
-          return Array.isArray(parsed) ? parsed.map((f) => (f && typeof f === 'object' ? String((f as { fieldSlug?: unknown }).fieldSlug ?? '') : '')) : [];
-        } catch { return []; }
-      };
-      if ([...slugsOf(query.filters), ...slugsOf(query.dashboardFilters)].some((f) => hiddenForRole.has(f))) {
-        query = { ...query, recordIds: JSON.stringify(['__campo_oculto__']) }; // nenhum registro
-      }
-      if (query.sortBy && hiddenForRole.has(query.sortBy)) query = { ...query, sortBy: 'createdAt' };
-    }
+    if (query.sortBy && hiddenForRole.has(query.sortBy)) query = { ...query, sortBy: 'createdAt' };
 
     // Parse parameters
     const isDashboardAll = query.all === 'true';
@@ -1370,7 +1400,11 @@ export class DataService {
    * notificacao, auditoria, automacoes); quem chama ja limitou os campos ao que a
    * pagina libera. O autor aparece como o nome da pagina.
    */
-  async createFromSite(entity: Entity, data: Record<string, unknown>, actorName: string, parentRecordId?: string): Promise<EntityData> {
+  async createFromSite(
+    entity: Entity, data: Record<string, unknown>, actorName: string, parentRecordId?: string,
+    /** notify=false: sem o aviso "fulano criou" (ex.: pedido que chega dos apps ja toca no painel). */
+    options: { notify?: boolean } = {},
+  ): Promise<EntityData> {
     const tenantId = entity.tenantId;
     const actor = { id: null, tenantId, name: actorName, email: '' } as unknown as CurrentUser;
     const settings = entity.settings as EntitySettings;
@@ -1383,10 +1417,12 @@ export class DataService {
     this.materializer.materialize(entity as any, record).catch((err) => this.logger.error(`Erro ao materializar computed fields: ${err.message}`));
 
     const titleField = settings?.titleField || 'nome';
-    this.notificationService.notifyRecordCreated(
-      tenantId, entity.name, String(withComputed[titleField] || record.id), actorName, entity.slug,
-      withComputed as Record<string, unknown>, { actorId: undefined as unknown as string, creatorId: undefined as unknown as string },
-    ).catch((err) => this.logger.error('Failed to send notification', err));
+    if (options.notify !== false) {
+      this.notificationService.notifyRecordCreated(
+        tenantId, entity.name, String(withComputed[titleField] || record.id), actorName, entity.slug,
+        withComputed as Record<string, unknown>, { actorId: undefined as unknown as string, creatorId: undefined as unknown as string },
+      ).catch((err) => this.logger.error('Failed to send notification', err));
+    }
     this.auditService.log(actor, {
       action: 'create', resource: 'entity_data', resourceId: record.id, newData: withComputed as Record<string, unknown>,
       metadata: { entitySlug: entity.slug, entityId: entity.id, source: 'site', actorName },
@@ -1409,7 +1445,11 @@ export class DataService {
   }
 
   /** Alteracao vinda do link de acompanhamento (ex.: cliente enviou um documento). */
-  async updateFromSite(entity: Entity, recordId: string, patch: Record<string, unknown>, actorName: string): Promise<EntityData> {
+  async updateFromSite(
+    entity: Entity, recordId: string, patch: Record<string, unknown>, actorName: string,
+    /** notify=false: sem o aviso "fulano alterou" (ex.: situacao que muda sozinha no app de delivery). */
+    options: { notify?: boolean } = {},
+  ): Promise<EntityData> {
     const tenantId = entity.tenantId;
     const actor = { id: null, tenantId, name: actorName, email: '' } as unknown as CurrentUser;
     const current = await this.prisma.entityData.findFirst({ where: { id: recordId, tenantId, entityId: entity.id, deletedAt: null } });
@@ -1427,10 +1467,12 @@ export class DataService {
     this.materializer.materialize(entity as any, updated).catch((err) => this.logger.error(`Erro ao materializar computed fields: ${err.message}`));
 
     const titleField = settings?.titleField || 'nome';
-    this.notificationService.notifyRecordUpdated(
-      tenantId, entity.name, String(merged[titleField] || recordId), actorName, entity.slug, merged,
-      { actorId: undefined as unknown as string, creatorId: current.createdById },
-    ).catch((err) => this.logger.error('Failed to send notification', err));
+    if (options.notify !== false) {
+      this.notificationService.notifyRecordUpdated(
+        tenantId, entity.name, String(merged[titleField] || recordId), actorName, entity.slug, merged,
+        { actorId: undefined as unknown as string, creatorId: current.createdById },
+      ).catch((err) => this.logger.error('Failed to send notification', err));
+    }
     this.auditService.log(actor, {
       action: 'update', resource: 'entity_data', resourceId: recordId, oldData: previousData, newData: merged,
       metadata: { entitySlug: entity.slug, entityId: entity.id, source: 'site', actorName },
@@ -1438,6 +1480,38 @@ export class DataService {
     this.notificationService.emitDataChanged(tenantId, { operation: 'updated', entitySlug: entity.slug, recordId, userId: undefined as unknown as string });
     this.triggerAutomations('updated', tenantId, { id: entity.id, slug: entity.slug, name: entity.name }, { id: recordId, ...merged }, actor, previousData);
     return updated;
+  }
+
+  /**
+   * Manda para a Lixeira um registro que o sistema tirou (ex.: item que saiu do cardapio
+   * do iFood). Mesmo soft delete em cascata da tela, com historico; restaura pela Lixeira.
+   */
+  async removeFromSite(
+    entity: Entity, recordId: string, actorName: string,
+    /** notify=false: sem o aviso "fulano excluiu" (ex.: sincronizacao que tira varios itens). */
+    options: { notify?: boolean } = {},
+  ): Promise<void> {
+    const tenantId = entity.tenantId;
+    const actor = { id: null, tenantId, name: actorName, email: '' } as unknown as CurrentUser;
+    const record = await this.prisma.entityData.findFirst({ where: { id: recordId, tenantId, entityId: entity.id, deletedAt: null } });
+    if (!record) throw new NotFoundException('Registro nao encontrado');
+    const ids = [recordId, ...(await this.collectDescendantIds([recordId], tenantId))];
+    await this.prisma.entityData.updateMany({ where: { id: { in: ids }, deletedAt: null }, data: { deletedAt: new Date(), deletedById: null } });
+
+    const recordData = record.data as Record<string, unknown>;
+    const titleField = (entity.settings as EntitySettings)?.titleField || 'nome';
+    if (options.notify !== false) {
+      this.notificationService.notifyRecordDeleted(
+        tenantId, entity.name, String(recordData[titleField] || recordId), actorName, entity.slug, recordData,
+        { actorId: undefined as unknown as string, creatorId: record.createdById ?? null },
+      ).catch((err) => this.logger.error('Failed to send notification', err));
+    }
+    this.auditService.log(actor, {
+      action: 'delete', resource: 'entity_data', resourceId: recordId, oldData: recordData,
+      metadata: { entitySlug: entity.slug, entityId: entity.id, source: 'site', actorName },
+    }).catch(() => {});
+    this.notificationService.emitDataChanged(tenantId, { operation: 'deleted', entitySlug: entity.slug, recordId, userId: undefined as unknown as string });
+    this.triggerAutomations('deleted', tenantId, { id: entity.id, slug: entity.slug, name: entity.name }, { id: recordId, ...recordData }, actor);
   }
 
   async update(entitySlug: string, id: string, dto: CreateDataDto, currentUser: CurrentUser) {
@@ -1626,6 +1700,8 @@ export class DataService {
         break;
       }
     }
+
+    this.emitListeners(this.updateListeners, { tenantId: effectiveTenantId, entity, recordId: updatedRecord.id, previous: previousData, current: mergedData as Record<string, unknown>, user: currentUser });
 
     this.triggerAutomations(
       hasStatusChange ? 'status-changed' : 'updated',
@@ -1817,6 +1893,7 @@ export class DataService {
         where: { id: { in: ids }, deletedAt: null },
         data: { deletedAt: now, deletedById: currentUser.id },
       });
+      this.emitListeners(this.deleteListeners, { tenantId: effectiveTenantId, entity: entity as Entity, recordId: id, previous: recordData, user: currentUser });
     }
 
     // Enviar notificacao para o tenant

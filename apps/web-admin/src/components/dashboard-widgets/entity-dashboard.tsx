@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Responsive, WidthProvider } from 'react-grid-layout/legacy';
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
+import { Responsive } from 'react-grid-layout/legacy';
 import { useMyDashboardTemplate, useDashboardTemplate, useEntityRecordCount } from '@/hooks/use-dashboard-templates';
 import { useEntities } from '@/hooks/use-entities';
+import { NewRecordAlert } from './new-record-alert';
 import { EntityDataProvider, useEntityData, useEntityDataOptional } from '@/components/entity-data/entity-data-context';
 import { DashboardFilterProvider, WidgetProvider, useDashboardFilters, useWidgetFilters } from './dashboard-filter-context';
 import type { CrossFilter, FieldFilter } from '@/components/entity-data/unified-filter-types';
@@ -41,7 +42,37 @@ import type { WidgetConfig, WidgetType } from '@crm-builder/shared';
 
 import 'react-grid-layout/css/styles.css';
 
-const ResponsiveGridLayout = WidthProvider(Responsive);
+/**
+ * Grade do painel com a largura medida num contorno proprio. O WidthProvider da
+ * biblioteca guardava qualquer medida, inclusive 0 (aba escondida, pagina trocando),
+ * e a central chegou a ficar com metade da largura ate recarregar.
+ */
+function ResponsiveGridLayout(props: Omit<ComponentProps<typeof Responsive>, 'width'>) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    // Escondido mede 0: mantem a ultima largura boa
+    const measure = () => {
+      const w = box.clientWidth;
+      if (w > 0) setWidth((prev) => (Math.abs(prev - w) < 1 ? prev : w));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    window.addEventListener('resize', measure);
+    window.addEventListener('pageshow', measure);
+    document.addEventListener('visibilitychange', measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('pageshow', measure);
+      document.removeEventListener('visibilitychange', measure);
+    };
+  }, []);
+  return <div ref={boxRef} className="w-full min-w-0">{width > 0 && <Responsive {...props} width={width} />}</div>;
+}
 
 type EntityFieldLike = { slug: string; name: string; label?: string; type: string };
 type EntityLike = { slug: string; name: string; fields?: EntityFieldLike[] };
@@ -167,7 +198,7 @@ const SMALL_WIDGETS = new Set(['kpi-card', 'number-card', 'gauge-chart']);
  * Tela estreita: na ordem do painel (linha a linha), numeros dois por linha e o
  * resto na largura toda. Antes cada bloco ocupava a tela inteira, um embaixo do outro.
  */
-function packForNarrow<T extends GridItem>(items: T[], widgets: Record<string, unknown>, cols: number): T[] {
+function packForNarrow<T extends GridItem>(items: T[], widgets: Record<string, unknown>, cols: number, tableRows = 0): T[] {
   const ordered = [...items].sort((a, b) => a.y - b.y || a.x - b.x);
   const out: T[] = [];
   let x = 0;
@@ -176,14 +207,16 @@ function packForNarrow<T extends GridItem>(items: T[], widgets: Record<string, u
   for (const item of ordered) {
     const type = (widgets[item.i] as { type?: string } | undefined)?.type ?? '';
     const w = SMALL_WIDGETS.has(type) ? Math.max(1, Math.floor(cols / 2)) : cols;
+    // Lista de registros ocupa a altura da tela (senao mostra 2 cards e sobra tela vazia)
+    const h = type === 'data-table' ? Math.max(item.h, tableRows) : item.h;
     if (x + w > cols) {
       y += rowH;
       x = 0;
       rowH = 0;
     }
-    out.push({ ...item, x, y, w });
+    out.push({ ...item, x, y, w, h });
     x += w;
-    rowH = Math.max(rowH, item.h);
+    rowH = Math.max(rowH, h);
     if (x >= cols) {
       y += rowH;
       x = 0;
@@ -193,14 +226,21 @@ function packForNarrow<T extends GridItem>(items: T[], widgets: Record<string, u
   return out;
 }
 
+/** Linhas da grade (30px + 12px de espaco) que cabem na tela, tirando topo e abas. */
+function screenRows(): number {
+  if (typeof window === 'undefined') return 0;
+  return Math.max(10, Math.floor((window.innerHeight - 160) / 42));
+}
+
 function responsiveLayouts<T extends GridItem>(items: T[], widgets: Record<string, unknown>, preview: boolean) {
+  const rows = screenRows();
   return {
     lg: items,
     md: items,
     // Previa do assistente no computador: area estreita, mas com o layout de tela grande
-    sm: preview ? items : packForNarrow(items, widgets, GRID_COLS.sm),
-    xs: packForNarrow(items, widgets, GRID_COLS.xs),
-    xxs: packForNarrow(items, widgets, GRID_COLS.xxs),
+    sm: preview ? items : packForNarrow(items, widgets, GRID_COLS.sm, rows),
+    xs: packForNarrow(items, widgets, GRID_COLS.xs, rows),
+    xxs: packForNarrow(items, widgets, GRID_COLS.xxs, rows),
   };
 }
 
@@ -296,6 +336,10 @@ export function EntityDashboard({ entitySlug, entityFields, templateId, external
 
   // settings.headerCountEntitySlug: contador do topo reflete outra entidade (opcional)
   const headerCountSlug = ((effectiveTemplate as { settings?: { headerCountEntitySlug?: string } }).settings?.headerCountEntitySlug) || undefined;
+  // settings.newRecordAlert: som e aviso quando chega registro novo (ex.: pedido)
+  const alertOn = !!(effectiveTemplate as { settings?: { newRecordAlert?: boolean } }).settings?.newRecordAlert && !previewTemplate;
+  const mainEntity = allEntities?.find((e) => e.slug === entitySlug) as (EntityLike & { name?: string; settings?: { titleField?: string } }) | undefined;
+  const alert = alertOn ? <NewRecordAlert entitySlug={entitySlug} titleField={mainEntity?.settings?.titleField} label={mainEntity?.name} /> : null;
 
   // For non-tabbed dashboards, render all widgets
   if (!hasTabs) {
@@ -308,10 +352,10 @@ export function EntityDashboard({ entitySlug, entityFields, templateId, external
         <div className="mb-4">
 
           <DashboardFilterBar entityFields={entityFields} />
+          {alert}
           <RecordCountBadge countEntitySlug={headerCountSlug} mainEntitySlug={entitySlug} />
           <ResponsiveGridLayout
             className="layout"
-            measureBeforeMount
             layouts={layouts}
             breakpoints={{ lg: 1200, md: 996, sm: 768, xs: 480, xxs: 0 }}
             cols={previewTemplate ? PREVIEW_COLS : GRID_COLS}
@@ -354,6 +398,7 @@ export function EntityDashboard({ entitySlug, entityFields, templateId, external
       </WidgetProvider>
       <div className="mb-4">
         <DashboardFilterBar entityFields={entityFields} />
+        {alert}
         <RecordCountBadge countEntitySlug={headerCountSlug} mainEntitySlug={entitySlug} />
         <div className="flex gap-1 mb-3 border-b">
           {tabs.map((tab) => (
@@ -385,7 +430,6 @@ export function EntityDashboard({ entitySlug, entityFields, templateId, external
             <div key={tab.id} style={{ display: isActive ? undefined : 'none' }}>
               <ResponsiveGridLayout
                 className="layout"
-                measureBeforeMount
                 layouts={tabLayouts}
                 breakpoints={{ lg: 1200, md: 996, sm: 768, xs: 480, xxs: 0 }}
                 cols={previewTemplate ? PREVIEW_COLS : GRID_COLS}

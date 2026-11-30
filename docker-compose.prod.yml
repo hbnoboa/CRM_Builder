@@ -74,6 +74,11 @@ services:
       CORS_ORIGIN: ${CORS_ORIGIN:-https://iossystem.com.br}
       GCS_PROJECT_ID: ${GCS_PROJECT_ID:-}
       GCS_BUCKET: ${GCS_BUCKET:-}
+      GCS_PRIVATE_BUCKET: ${GCS_PRIVATE_BUCKET:-}
+      # Notificacao no navegador (aplicativo instalavel); sem as chaves fica desligada
+      WEB_PUSH_PUBLIC_KEY: ${WEB_PUSH_PUBLIC_KEY:-}
+      WEB_PUSH_PRIVATE_KEY: ${WEB_PUSH_PRIVATE_KEY:-}
+      WEB_PUSH_SUBJECT: ${WEB_PUSH_SUBJECT:-https://iossystem.com.br}
       GCS_KEY_FILE: ${GCS_KEY_FILE:-}
       GCS_CREDENTIALS: ${GCS_CREDENTIALS:-}
       GCS_BASE_URL: ${GCS_BASE_URL:-}
@@ -86,6 +91,14 @@ services:
       SMTP_SECURE: ${SMTP_SECURE:-false}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
+      # Conector do iFood: credencial de PRODUCAO (aplicativo da IOS System homologado
+      # no iFood). Diferente da de dev (IFOOD_*_DEV). Vazio = conector desligado.
+      IFOOD_CLIENT_ID: ${IFOOD_CLIENT_ID:-}
+      IFOOD_CLIENT_SECRET: ${IFOOD_CLIENT_SECRET:-}
+      # Conector da 99Food: aplicativo de PRODUCAO da IOS System na 99. Diferente do de
+      # dev (FOOD99_*_DEV): os avisos de pedido vao para o callback de um app so. Vazio = desligado.
+      FOOD99_APP_ID: ${FOOD99_APP_ID:-}
+      FOOD99_APP_SECRET: ${FOOD99_APP_SECRET:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -99,6 +112,7 @@ services:
       start_period: 40s
     volumes:
       - api_uploads:/app/uploads
+      - api_uploads_private:/app/uploads-private
     networks:
       - crm-network
 
@@ -219,6 +233,10 @@ services:
       CORS_ORIGIN: https://dev.iossystem.com.br
       GCS_PROJECT_ID: ${GCS_PROJECT_ID:-}
       GCS_BUCKET: ${GCS_BUCKET:-}
+      GCS_PRIVATE_BUCKET: ${GCS_PRIVATE_BUCKET_DEV:-}
+      WEB_PUSH_PUBLIC_KEY: ${WEB_PUSH_PUBLIC_KEY_DEV:-}
+      WEB_PUSH_PRIVATE_KEY: ${WEB_PUSH_PRIVATE_KEY_DEV:-}
+      WEB_PUSH_SUBJECT: ${WEB_PUSH_SUBJECT_DEV:-https://dev.iossystem.com.br}
       GCS_KEY_FILE: ${GCS_KEY_FILE:-}
       GCS_CREDENTIALS: ${GCS_CREDENTIALS:-}
       GCS_BASE_URL: ${GCS_BASE_URL:-}
@@ -236,6 +254,15 @@ services:
       AI_BUILDER_PROVIDER: ${AI_BUILDER_PROVIDER_DEV:-}
       AI_BRIDGE_URL: ${AI_BRIDGE_URL_DEV:-}
       AI_BRIDGE_TOKEN: ${AI_BRIDGE_TOKEN_DEV:-}
+      # Conector do iFood: credencial de TESTE (loja de teste do portal de desenvolvedores).
+      # Prod usa outra (IFOOD_CLIENT_ID/IFOOD_CLIENT_SECRET). Sem as duas o conector fica desligado. Um ambiente por credencial: dois
+      # servidores lendo a mesma fila de eventos dividem os pedidos entre si.
+      IFOOD_CLIENT_ID: ${IFOOD_CLIENT_ID_DEV:-}
+      IFOOD_CLIENT_SECRET: ${IFOOD_CLIENT_SECRET_DEV:-}
+      # Conector da 99Food: aplicativo de TESTE (BR_T_..., callback do dev). Prod usa outro
+      # (FOOD99_APP_ID/FOOD99_APP_SECRET). Sem os dois o conector fica desligado.
+      FOOD99_APP_ID: ${FOOD99_APP_ID_DEV:-}
+      FOOD99_APP_SECRET: ${FOOD99_APP_SECRET_DEV:-}
       # Paginas para clientes no subdominio (ex.: https://{empresa}.dev.iossystem.com.br).
       # Vazio = endereco /p/<empresa>/<pagina>. Ver docs/paginas-para-clientes.md
       SITE_PAGES_BASE_URL: ${SITE_PAGES_BASE_URL_DEV:-}
@@ -259,6 +286,7 @@ services:
       start_period: 40s
     volumes:
       - api_uploads_dev:/app/uploads
+      - api_uploads_private_dev:/app/uploads-private
     networks:
       - crm-network
 
@@ -293,6 +321,8 @@ volumes:
   redis_data_dev:
   api_uploads:
   api_uploads_dev:
+  api_uploads_private:
+  api_uploads_private_dev:
 
 networks:
   crm-network:

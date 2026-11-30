@@ -11,8 +11,10 @@ import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { useTheme } from 'next-themes';
 import {
-  CircleDot, Laptop, LogOut, Menu, Moon, Plus, Search, Settings, Sun, User,
+  ArrowLeft, CircleDot, Download, Laptop, LogOut, Menu, Moon, Plus, Search, Settings, Sun, User,
 } from 'lucide-react';
+import { InstallAppHelp, useInstallApp } from '@/components/pwa/app-install';
+import { disableDevicePush } from '@/lib/web-push';
 import { useRouter } from '@/i18n/tenant-navigation';
 import { useAuthStore } from '@/stores/auth-store';
 import { useTenant } from '@/stores/tenant-context';
@@ -90,8 +92,11 @@ export function UserMenu() {
   const router = useRouter();
   const { user, logout } = useAuthStore();
   const { theme, setTheme } = useTheme();
+  const installApp = useInstallApp();
 
   const handleLogout = async () => {
+    // Este aparelho para de receber notificacoes da conta que esta saindo
+    await Promise.race([disableDevicePush().catch(() => undefined), new Promise((r) => setTimeout(r, 2000))]);
     await logout();
     router.push('/login');
   };
@@ -103,6 +108,7 @@ export function UserMenu() {
   ];
 
   return (
+    <>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
@@ -131,6 +137,11 @@ export function UserMenu() {
         <DropdownMenuItem onSelect={() => router.push('/settings')}>
           <Settings className="h-4 w-4" /> {tNav('settings')}
         </DropdownMenuItem>
+        {installApp.available && (
+          <DropdownMenuItem onSelect={() => { void installApp.install(); }} data-testid="install-app">
+            <Download className="h-4 w-4" /> {t('appInstall.menu')}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuLabel className="pb-1 text-xs font-normal text-muted-foreground">{tNav('theme')}</DropdownMenuLabel>
         <div className="grid grid-cols-3 gap-1 px-1 pb-1">
@@ -156,6 +167,8 @@ export function UserMenu() {
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+    <InstallAppHelp open={installApp.helpOpen} onOpenChange={installApp.setHelpOpen} />
+    </>
   );
 }
 
@@ -252,6 +265,48 @@ export function SearchTrigger({ onClick }: { onClick: () => void }) {
         {isMac ? '⌘' : 'Ctrl'} K
       </CommandShortcut>
     </button>
+  );
+}
+
+/**
+ * Barra do topo no modo app, como a AppBar do app Flutter: menu (ou voltar), titulo
+ * da tela a esquerda e as acoes (busca, avisos, usuario) a direita. Sem borda; ganha
+ * uma sombra leve quando a pagina rola por baixo.
+ */
+export function AppTopbar({ title, onBack, onOpenSidebar, onOpenSearch }: { title?: string; onBack?: () => void; onOpenSidebar: () => void; onOpenSearch: () => void }) {
+  const tNav = useTranslations('navigation');
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const read = () => setScrolled(window.scrollY > 0);
+    read();
+    window.addEventListener('scroll', read, { passive: true });
+    return () => window.removeEventListener('scroll', read);
+  }, []);
+  const iconBtn = 'flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors active:bg-muted';
+  return (
+    <header
+      className={cn('sticky top-[var(--banner-h,0px)] z-30 bg-card transition-shadow', scrolled && 'shadow-[0_1px_3px_rgb(16_24_40/0.1)]')}
+      data-testid="app-topbar"
+    >
+      <div className="flex h-14 items-center gap-1 px-1">
+        {onBack ? (
+          <button type="button" className={iconBtn} onClick={onBack} aria-label={tNav('back')} data-testid="app-topbar-back">
+            <ArrowLeft className="h-6 w-6" />
+          </button>
+        ) : (
+          <button type="button" className={iconBtn} onClick={onOpenSidebar} aria-label="Menu" data-testid="mobile-menu-button">
+            <Menu className="h-6 w-6" />
+          </button>
+        )}
+        <h1 className="ml-1 min-w-0 flex-1 truncate text-lg font-semibold tracking-[-0.3px]" data-testid="app-topbar-title">{title}</h1>
+        <button type="button" className={iconBtn} onClick={onOpenSearch} aria-label={tNav('search')} data-testid="command-trigger">
+          <Search className="h-5 w-5" />
+        </button>
+        <TenantSelector />
+        <NotificationBell />
+        <UserMenu />
+      </div>
+    </header>
   );
 }
 
