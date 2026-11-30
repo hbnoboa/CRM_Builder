@@ -41,7 +41,7 @@ interface IfoodStatus {
   pending: { userCode: string; url: string; until: string } | null;
   merchants: Array<{ id: string; name: string }>;
   /** Ultima importacao do cardapio do iFood. */
-  menu: { at: string; items: number; created: number; updated: number; unavailable: number; trashed: number; errors: string[] } | null;
+  menu: { at: string; items: number; created: number; updated: number; unavailable: number; trashed: number; errors: string[]; review?: string[] } | null;
   stores: Array<{ id: string; name: string; merchantId: string | null; merchantName: string | null }>;
 }
 
@@ -438,14 +438,21 @@ function IfoodDialog({ open, onOpenChange, menuTable }: { open: boolean; onOpenC
                 <span className="min-w-48 flex-1 space-y-0.5">
                   <span className="block">
                     {data.menu?.items
-                      ? <>Cardápio do iFood: {data.menu.items} {data.menu.items === 1 ? 'item' : 'itens'}{data.menu.unavailable ? ` (${data.menu.unavailable} fora de venda)` : ''}.</>
+                      ? <>Cardápio do iFood: {data.menu.items} {data.menu.items === 1 ? 'produto' : 'produtos'} nas lojas ligadas{data.menu.unavailable ? ` (${data.menu.unavailable} fora de venda)` : ''}.</>
                       : 'O cardápio das lojas ligadas vem do iFood.'}
                   </span>
                   <span className="block text-xs text-muted-foreground">
                     {data.menu?.at ? `Atualizado em ${new Date(data.menu.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}. ` : ''}
-                    Atualiza sozinho de hora em hora. Item que sai do iFood vai para a Lixeira.
+                    Atualiza sozinho de hora em hora. O mesmo produto em várias lojas vira um só (pelo código PDV ou pelo nome e categoria); o que sai do iFood de uma loja vai para a Lixeira.
                   </span>
                   {(data.menu?.errors ?? []).map((err) => <span key={err} className="flex items-center gap-1 text-xs text-amber-700"><AlertTriangle className="h-3 w-3" /> {err}</span>)}
+                  {(data.menu?.review ?? []).length > 0 && (
+                    <span className="block text-xs text-amber-700" data-testid="ifood-menu-review">
+                      <span className="flex items-center gap-1 font-medium"><AlertTriangle className="h-3 w-3" /> Para conferir no cardápio:</span>
+                      {data.menu!.review!.slice(0, 8).map((r) => <span key={r} className="block pl-4">{r}</span>)}
+                      {data.menu!.review!.length > 8 && <span className="block pl-4">e mais {data.menu!.review!.length - 8}.</span>}
+                    </span>
+                  )}
                 </span>
                 {menuTable && (
                   <Button asChild size="sm" variant="ghost"><Link href={`/data?entity=${menuTable}`}>Ver cardápio</Link></Button>
