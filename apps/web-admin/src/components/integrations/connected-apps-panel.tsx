@@ -163,7 +163,8 @@ function DeliveryCenter() {
   const queryClient = useQueryClient();
   const { data, isLoading } = useQuery({ queryKey: KEY, queryFn: async () => (await api.get<DeliveryStatus>('/delivery')).data });
   const [stores, setStores] = useState<string | null>(null);
-  const [history, setHistory] = useState(true);
+  // Desmarcado: em empresa de verdade os exemplos se misturam com os pedidos reais
+  const [history, setHistory] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [every, setEvery] = useState(2);
   const [minutes, setMinutes] = useState(60);
@@ -202,9 +203,14 @@ function DeliveryCenter() {
             <p className="text-sm font-medium">Lojas (uma por linha)</p>
             <Textarea rows={7} value={list} onChange={(e) => setStores(e.target.value)} data-testid="delivery-stores" />
           </div>
-          <label className="flex items-center gap-2 text-sm">
-            <Checkbox checked={history} onCheckedChange={(v) => setHistory(v === true)} />
-            Criar pedidos de exemplo das últimas 3 semanas (para os gráficos e a demonstração)
+          <label className="flex items-start gap-2 text-sm">
+            <Checkbox className="mt-0.5" checked={history} onCheckedChange={(v) => setHistory(v === true)} data-testid="delivery-history" />
+            <span>
+              Criar pedidos de exemplo das últimas 3 semanas
+              <span className="block text-xs text-muted-foreground">
+                Só para testar ou demonstrar: os exemplos ficam junto com os pedidos de verdade e entram nos gráficos.
+              </span>
+            </span>
           </label>
           <Button
             onClick={() => void run('setup', async () => (await api.post('/delivery/setup', { stores: list.split('\n').map((s) => s.trim()).filter(Boolean), history }, { timeout: 180_000 })).data, 'Central de pedidos montada!')}

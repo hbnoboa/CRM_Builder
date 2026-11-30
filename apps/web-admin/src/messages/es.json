@@ -1381,7 +1381,8 @@
       "delete": "Eliminar",
       "restore": "Restaurar",
       "purge": "Borrar definitivamente",
-      "export": "Exportar"
+      "export": "Exportar",
+      "ai_apply": "Aplicado por la IA"
     },
     "resources": {
       "entity_data": "Registros",
@@ -1389,7 +1390,13 @@
       "entity": "Entidad",
       "custom_role": "Cargo",
       "page": "Pagina",
-      "team": "Equipo"
+      "team": "Equipo",
+      "custom_api": "API personalizada",
+      "tenant": "Empresa",
+      "invitation": "Invitación",
+      "api_key": "Clave de API",
+      "site_domain": "Dominio",
+      "ai_builder": "Asistente de IA"
     },
     "changes": "Cambios",
     "oldData": "Datos Anteriores",

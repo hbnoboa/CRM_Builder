@@ -1384,7 +1384,8 @@
       "delete": "Delete",
       "restore": "Restore",
       "purge": "Delete forever",
-      "export": "Export"
+      "export": "Export",
+      "ai_apply": "Applied by AI"
     },
     "resources": {
       "entity_data": "Records",
@@ -1392,7 +1393,13 @@
       "entity": "Entity",
       "custom_role": "Role",
       "page": "Page",
-      "team": "Team"
+      "team": "Team",
+      "custom_api": "Custom API",
+      "tenant": "Company",
+      "invitation": "Invitation",
+      "api_key": "API key",
+      "site_domain": "Domain",
+      "ai_builder": "AI assistant"
     },
     "changes": "Changes",
     "oldData": "Previous Data",
