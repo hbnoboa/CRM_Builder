@@ -95,6 +95,10 @@ services:
       # no iFood). Diferente da de dev (IFOOD_*_DEV). Vazio = conector desligado.
       IFOOD_CLIENT_ID: ${IFOOD_CLIENT_ID:-}
       IFOOD_CLIENT_SECRET: ${IFOOD_CLIENT_SECRET:-}
+      # Conector da 99Food: aplicativo de PRODUCAO da IOS System na 99. Diferente do de
+      # dev (FOOD99_*_DEV): os avisos de pedido vao para o callback de um app so. Vazio = desligado.
+      FOOD99_APP_ID: ${FOOD99_APP_ID:-}
+      FOOD99_APP_SECRET: ${FOOD99_APP_SECRET:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -255,6 +259,10 @@ services:
       # servidores lendo a mesma fila de eventos dividem os pedidos entre si.
       IFOOD_CLIENT_ID: ${IFOOD_CLIENT_ID_DEV:-}
       IFOOD_CLIENT_SECRET: ${IFOOD_CLIENT_SECRET_DEV:-}
+      # Conector da 99Food: aplicativo de TESTE (BR_T_..., callback do dev). Prod usa outro
+      # (FOOD99_APP_ID/FOOD99_APP_SECRET). Sem os dois o conector fica desligado.
+      FOOD99_APP_ID: ${FOOD99_APP_ID_DEV:-}
+      FOOD99_APP_SECRET: ${FOOD99_APP_SECRET_DEV:-}
       # Paginas para clientes no subdominio (ex.: https://{empresa}.dev.iossystem.com.br).
       # Vazio = endereco /p/<empresa>/<pagina>. Ver docs/paginas-para-clientes.md
       SITE_PAGES_BASE_URL: ${SITE_PAGES_BASE_URL_DEV:-}
