@@ -140,7 +140,10 @@ export class IfoodMenuService {
   /** Campos do produto, da linha da loja e do item do pedido que as centrais antigas nao tem. */
   async ensureFields(e: DeliveryEntities) {
     e.menu = await this.delivery.ensureFields(e.menu, MENU_APP_FIELDS, { lojas: e.stores });
-    if (e.menuStores) e.menuStores = await this.delivery.ensureFields(e.menuStores, MENU_STORE_FIELDS, { lojas: e.stores });
+    if (e.menuStores) {
+      e.menuStores = await this.delivery.ensureFields(e.menuStores, MENU_STORE_FIELDS, { lojas: e.stores });
+      e.menuStores = await this.delivery.ensureMenuStoresTitle(e.menuStores);
+    }
     e.items = await this.delivery.ensureFields(e.items, [ORDER_ITEM_MENU_FIELD], { cardapio: e.menu });
   }
 

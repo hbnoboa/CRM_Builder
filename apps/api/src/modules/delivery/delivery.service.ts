@@ -174,6 +174,18 @@ export class DeliveryService implements OnModuleInit, OnModuleDestroy {
     return updated;
   }
 
+  /**
+   * "Lojas que vendem" com a loja como titulo (o construtor so aceita texto e escolhia o
+   * codigo do iFood, que aparecia no cabecalho da linha).
+   */
+  async ensureMenuStoresTitle(entity: Entity): Promise<Entity> {
+    const settings = (entity.settings || {}) as Record<string, unknown>;
+    if (settings.titleField === 'loja') return entity;
+    const updated = await this.prisma.entity.update({ where: { id: entity.id }, data: { settings: { ...settings, titleField: 'loja' } as Prisma.InputJsonValue } });
+    invalidateEntityQueryCache(entity.slug);
+    return updated;
+  }
+
   private optionLabels(entity: Entity, field: string): string[] {
     const f = ((entity.fields as unknown as RawField[]) || []).find((x) => x.slug === field);
     return (f?.options || []).map((x) => (typeof x === 'string' ? x : x.label));
@@ -247,6 +259,7 @@ export class DeliveryService implements OnModuleInit, OnModuleDestroy {
 
     // Lojas e cardapio (dados iniciais, gravados direto como numa importacao)
     const e = await this.entities(tenantId, cfg);
+    e.menuStores = await this.ensureMenuStoresTitle(e.menuStores!);
     const seed = (entity: Entity, data: Record<string, unknown>, parentRecordId?: string) =>
       this.prisma.entityData.create({ data: { tenantId, entityId: entity.id, data: data as Prisma.InputJsonValue, parentRecordId: parentRecordId ?? null, createdById: user.id, updatedById: user.id } });
     const storeRows = [];
@@ -297,6 +310,7 @@ export class DeliveryService implements OnModuleInit, OnModuleDestroy {
     const createdId = result.applied.find((a) => a.module === 'table' && a.kind === 'create')?.id;
     const created = createdId ? await this.prisma.entity.findFirst({ where: { tenantId, id: createdId } }) : null;
     if (!created) throw new BadRequestException('A tabela "Lojas que vendem" não foi criada.');
+    await this.ensureMenuStoresTitle(created);
 
     // Produto: preco vira o padrao; loja, codigo e "a venda" saem (vao para a linha da loja)
     const fields = ((e.menu.fields as unknown as Array<Record<string, unknown>>) || [])

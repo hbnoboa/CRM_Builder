@@ -670,6 +670,13 @@ export function RecordFormFields({
       if (editableFields && !editableFields.includes(field.slug)) return;
       if (readOnlyByRole.has(field.slug)) return;
       const value = formData[field.slug];
+      // Campo apagado na edicao: manda vazio (null). Sem isso a API junta com o gravado e o
+      // valor antigo fica (ex.: "Preco da loja" apagado nao voltava ao preco padrao).
+      if ((value === '' || value === null) && isEditing && record) {
+        const before = (record.data as Record<string, unknown> | undefined)?.[field.slug];
+        if (before !== undefined && before !== null && before !== '') processedData[field.slug] = null;
+        return;
+      }
       if (value !== undefined && value !== '') {
         if (field.type === 'number' || field.type === 'rating' || field.type === 'slider') {
           processedData[field.slug] = Number(value);
@@ -1020,7 +1027,7 @@ export function RecordFormFields({
         return (
           <div key={field.slug} className="space-y-2">
             {fieldLabel}
-            <Input id={field.slug} type="number" min={field.min} max={field.max} step={field.step} placeholder={field.placeholder || tPlaceholders('enterField', { field: (field.label || field.name).toLowerCase() })} value={String(value || '')} onChange={(e) => handleFieldChange(field.slug, e.target.value)} disabled={isFieldDisabled} />
+            <Input id={field.slug} type="number" min={field.min} max={field.max} step={field.step} placeholder={field.placeholder || tPlaceholders('enterField', { field: (field.label || field.name).toLowerCase() })} value={value === undefined || value === null ? '' : String(value)} onChange={(e) => handleFieldChange(field.slug, e.target.value)} disabled={isFieldDisabled} />
             {helpEl}{errorEl}
           </div>
         );
@@ -1037,7 +1044,7 @@ export function RecordFormFields({
                 inputMode="decimal"
                 className="pl-10"
                 placeholder="0,00"
-                value={String(value || '')}
+                value={value === undefined || value === null ? '' : String(value)}
                 onChange={(e) => {
                   const raw = e.target.value.replace(/[^\d.,-]/g, '');
                   handleFieldChange(field.slug, raw);
@@ -1837,7 +1844,9 @@ type HeaderEntity = Pick<Entity, 'fields'> & { settings?: unknown; color?: strin
 export function useRecordHeader(entity: HeaderEntity, record?: RecordData | null) {
   const titleField = (entity.settings as Record<string, unknown> | undefined)?.titleField as string | undefined;
   const rawTitle = record && titleField ? record.data?.[titleField] : undefined;
-  const recordTitle = rawTitle === undefined || rawTitle === null || rawTitle === '' ? null : String(rawTitle);
+  // Relacao como titulo grava {value, label}: mostra o nome
+  const titleValue = rawTitle && typeof rawTitle === 'object' && !Array.isArray(rawTitle) ? (rawTitle as { label?: unknown }).label : rawTitle;
+  const recordTitle = titleValue === undefined || titleValue === null || titleValue === '' ? null : String(titleValue);
   const coloredFields = (entity.fields || []).filter((f) => (f.type === 'select' || f.type === 'radio-group')
     && ((f.options as Array<unknown> | undefined) || []).some((o) => typeof o === 'object' && o !== null && !!(o as { color?: string }).color));
   const statusField = coloredFields.find((f) => /status|situa|etapa|resultado|estado/i.test(f.slug)) ?? coloredFields[0];

@@ -2866,5 +2866,10 @@
     "sending": "{n, plural, one {Uploading 1 change saved on this device...} other {Uploading # changes saved on this device...}}",
     "rejected": "{name}: the server rejected the change ({error}).",
     "discard": "Discard"
+  },
+  "notFoundPage": {
+    "title": "Page not found",
+    "description": "This address does not exist or has moved. Use the menu or go back home.",
+    "backHome": "Back to home"
   }
 }
