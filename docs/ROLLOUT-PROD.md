@@ -91,6 +91,8 @@ backup do passo 1 e fazer deploy da `main` anterior.
 
 ## Release de 19/11/2026 (develop → main: #94, #95, #96, #97)
 
+> **Não foi feita.** Entra inteira na release seguinte (abaixo), que repete estes passos.
+
 Prod já está no modelo novo (baseline aplicado em 12/11); da develop só falta a migration
 `20261203000000_domain_ownership` (uma coluna, `ADD COLUMN IF NOT EXISTS`), que o deploy aplica.
 O que pede passo manual: os arquivos que saem do endereço público (#94) e uma pendência
@@ -145,3 +147,94 @@ Estado de prod conferido em 19/11 (só leitura):
   restaurar o backup do passo 3 (perde o que foi gravado depois) ou reescrever os
   `PdfGeneration.fileUrl` para o link público (os originais continuam no bucket).
 - Passo 9: `ALTER PUBLICATION powersync DROP TABLE ...` das tabelas acrescentadas.
+
+## Release de dez/2026 (develop → main: #94 a #128)
+
+Prod roda a `main` de 17/11 (`b16409aa`, PR #93, último deploy de prod pela action).
+Esta release leva tudo o que está na `develop` desde então: 35 PRs, 173 arquivos.
+O merge é limpo: a `main` não tem nada fora da `develop`.
+
+### O que entra
+
+| Tema | PRs | Em prod depois do deploy |
+|---|---|---|
+| Auditoria: arquivos privados, domínios, limites; PowerSync publicado | #94–#98 | ligado; arquivos antigos mudam no passo 9 |
+| Aplicativo instalável (PWA) por empresa, notificações, modo sem internet, telas de celular | #99–#110 | ligado (notificação já tem chave em prod) |
+| Construtor no Início (tabelas, painéis, PDFs, cargos, regras, automações) | #111, #113, #114 | edição manual ligada; **IA desligada** (prod não tem provedor) |
+| Falar em vez de digitar | #112 | ligado (o nginx já libera o microfone) |
+| Central de pedidos, Apps conectados | #115, #116 | ligado |
+| iFood (conector, cardápio nos dois sentidos) | #117–#126 | **desligado** até a credencial de prod (homologação) |
+| 99Food | #127, #128 | **desligado** até o app de prod na 99 |
+
+Fica de fora: o app Flutter (uma mudança no balão do chat, #94) sai por `mobile-release.yml`,
+separado deste deploy.
+
+### Estado conhecido em 30/11 (sem acessar prod)
+- Migrations novas: só `20261203000000_domain_ownership` (uma coluna) e
+  `20261204000000_web_push` (uma tabela). As duas são `IF NOT EXISTS`, só acrescentam, e o
+  deploy aplica sozinho.
+- `.env` da VM (conferidos só os nomes): `WEB_PUSH_PUBLIC_KEY`/`PRIVATE_KEY` preenchidas;
+  `GCS_PRIVATE_BUCKET` **ausente**; `IFOOD_CLIENT_ID` vazia; `FOOD99_APP_ID` ausente
+  (fica assim); SMTP ausente (e-mails continuam sem sair, como hoje).
+- nginx: é um só para prod e dev e lê `nginx/nginx.prod.conf` da pasta da VM. A versão da
+  `develop` (microfone e localização liberados) já está no ar desde o #112.
+- Pendências da release de 19/11 que continuam abertas: bucket privado de prod, publicação do
+  PowerSync (6 das 13 tabelas) e `crm-powersync` com as regras de maio.
+
+### A. Conferir prod (só leitura, antes de marcar a data)
+1. `prisma migrate status` contra o banco de prod: devem faltar só as duas migrations acima.
+2. `SELECT tablename FROM pg_publication_tables WHERE pubname = 'powersync';` (esperado: 6
+   tabelas, como em 19/11).
+3. Contagens para comparar depois: empresas ativas, usuários, registros por empresa,
+   `PdfGeneration` com link público.
+4. Empresas com o modo sem internet ligado (`settings.app.enabled`) e o plano com `mobile`:
+   são as que usam o PowerSync pelo navegador a partir desta release.
+
+Sem ensaio completo desta vez: a migração de dados grande já foi feita em 12/11, e as duas
+migrations só acrescentam. Os passos 8 e 9 (PowerSync e arquivos) já foram ensaiados em 19/11.
+
+### B. Antes do deploy (sem janela)
+5. **Bucket privado de prod** e `GCS_PRIVATE_BUCKET=crm-builder-prod-private` no `.env`
+   (comandos no passo 1 da release de 19/11). Testar gravar/ler/apagar; anônimo dá 403.
+6. Avisar os usuários do app de celular: no passo 8 o app sincroniza de novo.
+
+### C. Deploy (janela curta)
+7. Backup do banco de prod (`pg_dump -Fc`) logo antes.
+8. PR `develop` → `main`, merge, e `gh workflow run deploy.yml --ref main -f environment=prod`.
+   - O deploy faz `git reset --hard` para a `main` na pasta da VM: nada de editar ou de
+     subir o dev enquanto roda. Depois, `git checkout develop` antes de voltar a trabalhar.
+   - Conferir: saúde da API, log sem erro, as duas migrations aplicadas,
+     `docker exec crm-api-prod printenv GCS_PRIVATE_BUCKET`.
+
+### D. PowerSync (fora do horário de uso)
+9. Publicação: `psql ... -v ON_ERROR_STOP=1 -f apps/api/prisma/data-migration/2026-11_powersync_publicacao.sql`
+   (acrescenta as 7 tabelas que faltam; reaplicável).
+10. Reiniciar `crm-powersync` para ler a publicação e as regras atuais
+    (`apps/mobile/powersync.yaml`, que a pasta da VM agora tem na versão da `main`).
+    Conferir o log do PowerSync e a sincronização de um usuário de teste, inclusive de um
+    cargo com campo oculto, no app e no navegador (aba de modo sem internet).
+
+### E. Arquivos antigos (depois do deploy, sem pressa)
+11. Simular, aplicar e **não** apagar os originais: passos 6 a 8 da release de 19/11
+    (`move-private-files.js`; o bucket público continua dividido com dev).
+
+### F. Teste rápido em prod (empresa interna, nunca a de um cliente)
+- Login de um usuário de cada cargo; mesmas tabelas e contagens do passo 3.
+- Gerar um PDF (sai pela API) e abrir um PDF antigo pelo link antigo.
+- Instalar o aplicativo no celular, receber uma notificação e salvar um registro sem internet.
+- Construtor no Início: criar uma tabela à mão; o "Criar com IA" não aparece.
+- Ditado por voz numa conversa; "capturar localização" num registro.
+- Integrações → Apps conectados: iFood e 99Food mostram "aguardando acesso".
+- Central de pedidos: criar pela empresa interna, mudar a situação de um pedido no quadro.
+
+### Volta
+- Antes do passo 11: deploy da `main` anterior (`b16409aa`). As duas migrations podem ficar
+  (o código antigo não usa a coluna nem a tabela).
+- Depois do passo 11: igual à release de 19/11 (o código antigo não entende `private:<chave>`).
+- Passo 9: `ALTER PUBLICATION powersync DROP TABLE ...` das tabelas acrescentadas.
+
+### Depois desta release (cada uma quando estiver pronta)
+- iFood em prod: homologar o aplicativo, `IFOOD_CLIENT_ID`/`SECRET` no `.env`, recriar a API.
+- 99Food em prod: app publicado na 99 com o callback de prod, `FOOD99_APP_ID`/`SECRET`.
+- IA em prod: falta um provedor com chave da Anthropic (hoje só existe a ponte da conta do
+  dev) e o limite por plano.
