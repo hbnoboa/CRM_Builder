@@ -42,7 +42,7 @@ const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', curren
  * Codigo sem traducao aqui fica como veio. Inclua os novos conforme aparecerem nos pedidos.
  */
 const IFOOD_CANCEL_REASONS: Record<string, string> = {
-  order__cant_receive: 'o cliente não vai poder receber',
+  order__cant_receive: 'O cliente não vai poder receber',
 };
 /** Motivo que veio como codigo (minusculas, sem espaco, ex.: "order__cant_receive"). */
 const LOOKS_LIKE_CODE = /^[a-z0-9]+(?:_[a-z0-9]+)*__?[a-z0-9_]+$/;
