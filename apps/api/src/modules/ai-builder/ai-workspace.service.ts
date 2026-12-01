@@ -1,4 +1,5 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import { BadRequestException, ForbiddenException, HttpException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CurrentUser } from '../../common/types';
 import { getEffectiveTenantId } from '../../common/utils/tenant.util';
@@ -238,10 +239,47 @@ export class AiWorkspaceService {
     }));
   }
 
-  async propose(dto: AiWorkspaceProposeDto, user: CurrentUser, files: Express.Multer.File[] = []) {
+  /** Pedidos ao assistente rodando em segundo plano (documento grande passa de 60 s no nginx). */
+  private readonly jobs = new Map<string, { userId: string; tenantId: string; at: number; done: boolean; result?: unknown; error?: { status: number; message: string } }>();
+
+  /**
+   * Comeca a proposta em segundo plano e devolve o numero para acompanhar. O anexo e lido
+   * antes (arquivo que nao da para ler responde na hora).
+   */
+  async startPropose(dto: AiWorkspaceProposeDto, user: CurrentUser, files: Express.Multer.File[] = []) {
+    const tenantId = getEffectiveTenantId(user);
+    const attached = await readAttachments(files);
+    const now = Date.now();
+    for (const [k, j] of this.jobs) if (now - j.at > 15 * 60_000) this.jobs.delete(k);
+    const id = randomUUID();
+    const job: { userId: string; tenantId: string; at: number; done: boolean; result?: unknown; error?: { status: number; message: string } } = { userId: user.id, tenantId, at: now, done: false };
+    this.jobs.set(id, job);
+    this.propose(dto, user, [], attached)
+      .then((result) => { job.result = result; })
+      .catch((err) => {
+        job.error = err instanceof HttpException
+          ? { status: err.getStatus(), message: String((err.getResponse() as { message?: unknown })?.message ?? err.message) }
+          : { status: 500, message: 'O assistente não conseguiu responder. Tente de novo.' };
+        if (!(err instanceof HttpException)) this.logger.error(`construtor em segundo plano: ${(err as Error).message}`);
+      })
+      .finally(() => { job.done = true; });
+    return { jobId: id };
+  }
+
+  /** Andamento de uma proposta em segundo plano (so de quem pediu). */
+  proposeResult(id: string, user: CurrentUser) {
+    const job = this.jobs.get(id);
+    if (!job || job.userId !== user.id || job.tenantId !== getEffectiveTenantId(user)) throw new NotFoundException('Pedido não encontrado. Envie de novo.');
+    if (!job.done) return { done: false };
+    this.jobs.delete(id);
+    if (job.error) throw new HttpException(job.error.message, job.error.status);
+    return { done: true, result: job.result };
+  }
+
+  async propose(dto: AiWorkspaceProposeDto, user: CurrentUser, files: Express.Multer.File[] = [], preread?: Awaited<ReturnType<typeof readAttachments>>) {
     const tenantId = getEffectiveTenantId(user);
     // Documentos: os desta mensagem viram texto; os de antes a tela manda de volta (o arquivo nao fica)
-    const attached = await readAttachments(files);
+    const attached = preread ?? await readAttachments(files);
     const byName = new Map((dto.documents ?? []).map((d) => [d.name, { name: d.name, text: d.text }]));
     for (const d of attached.documents) byName.set(d.name, d);
     const documents = [...byName.values()].slice(-DOC_MAX_FILES);
