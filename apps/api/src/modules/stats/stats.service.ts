@@ -11,6 +11,7 @@ import { getEffectiveTenantId } from '../../common/utils/tenant.util';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { creatorFilter, teammateIds } from '../../common/utils/team-scope';
 import { hiddenFieldSlugs, omitFields } from '../../common/utils/field-permissions';
+import { titleText } from '../../common/utils/title-text';
 
 /** Numeros como numeros, datas ISO como datas, o resto como texto (pt-BR). */
 function compareSortValues(a: unknown, b: unknown): number {
@@ -2063,6 +2064,23 @@ export class StatsService {
    * registros que ela criou ou alterou por ultimo, com titulo e etiqueta de
    * situacao. Tudo pelo pipeline central (escopo, filtros) e sem campos ocultos.
    */
+  /** Titulos dos registros de cima de uma lista (tabela dentro de tabela), pelo campo-titulo da tabela de cima. */
+  private async parentTitles(
+    user: CurrentUser, tenantId: string, childSlug: string,
+    entities: Array<{ slug: string; fields: unknown; settings: unknown }>, ids: Array<string | null>,
+  ): Promise<Map<string, string>> {
+    const wanted = [...new Set(ids.filter((id): id is string => !!id))];
+    const parent = entities.find((e) => ((e.fields as Array<{ type?: string; subEntitySlug?: string }>) || []).some((f) => f.type === 'sub-entity' && f.subEntitySlug === childSlug));
+    const titleField = (parent?.settings as Record<string, unknown> | null)?.titleField as string | undefined;
+    if (!parent || !titleField || wanted.length === 0) return new Map();
+    const hidden = hiddenFieldSlugs(await this.customRoleService.getFieldPermissions(user.id, parent.slug, tenantId));
+    if (hidden.has(titleField)) return new Map();
+    const rows = await this.prisma.entityData.findMany({ where: { tenantId, id: { in: wanted }, deletedAt: null }, select: { id: true, data: true } });
+    return new Map(rows
+      .map((r) => [r.id, titleText(((r.data as Record<string, unknown>) || {})[titleField]).slice(0, 80)] as [string, string])
+      .filter(([, t]) => t));
+  }
+
   async getMyHome(user: CurrentUser) {
     const tenantId = getEffectiveTenantId(user);
     const accessible = await this.customRoleService.getUserAccessibleEntities(user.id, tenantId);
@@ -2088,11 +2106,14 @@ export class StatsService {
         this.prisma.entityData.count({ where }),
         this.prisma.entityData.findMany({
           where: { AND: [where, { OR: [{ createdById: user.id }, { updatedById: user.id }] }] },
-          select: { id: true, data: true, updatedAt: true },
+          select: { id: true, data: true, updatedAt: true, parentRecordId: true },
           orderBy: { updatedAt: 'desc' },
           take: 6,
         }),
       ]);
+      // Lista dentro de outra tabela: o titulo leva o do registro de cima
+      // ("Parmegiana de Frango · Loja Centro"; so a loja repetia em varias linhas)
+      const parentTitles = await this.parentTitles(user, tenantId, entity.slug, entities, mine.map((r) => r.parentRecordId));
       // Titulo: campo-titulo da tabela, senao o primeiro campo de texto visivel
       const titleField = (entity.settings as Record<string, unknown> | null)?.titleField as string | undefined;
       const titleSlug = titleField && !hidden.has(titleField)
@@ -2116,16 +2137,18 @@ export class StatsService {
       };
       const titleOf = (data: Record<string, unknown>) => {
         const rawTitle = titleSlug ? data[titleSlug] : undefined;
-        return rawTitle === undefined || rawTitle === null || rawTitle === '' ? null : String(rawTitle).slice(0, 120);
+        const text = titleText(rawTitle);
+        return text ? text.slice(0, 120) : null;
       };
       const recent = mine.map((r) => {
         const data = (r.data as Record<string, unknown>) || {};
+        const parent = r.parentRecordId ? parentTitles.get(r.parentRecordId) : undefined;
         return {
           id: r.id,
           entitySlug: entity.slug,
           entityName: entity.name,
           color: entity.color,
-          title: titleOf(data),
+          title: [parent, titleOf(data)].filter(Boolean).join(' · ') || null,
           status: statusOf(data),
           updatedAt: r.updatedAt,
         };
@@ -2279,7 +2302,7 @@ export class StatsService {
         ? titleField
         : fields.find((f) => ['text', 'email', 'phone', 'number'].includes(f.type) && !hidden.has(f.slug))?.slug;
       const value = slug ? (r.data as Record<string, unknown> | null)?.[slug] : undefined;
-      return value === undefined || value === null || value === '' ? 'Registro' : String(value).slice(0, 80);
+      return titleText(value).slice(0, 80) || 'Registro';
     };
 
     const activities = [
