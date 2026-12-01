@@ -6,6 +6,7 @@ import { EntityDataQueryService } from '../../common/services/entity-data-query.
 import { CustomRoleService } from '../custom-role/custom-role.service';
 import { AuditService } from '../audit/audit.service';
 import { CurrentUser } from '../../common/types';
+import { titleText } from '../../common/utils/title-text';
 
 export const TRASH_RETENTION_OPTIONS = [30, 60, 90, 180, 365] as const;
 const PURGE_BATCH = 500;
@@ -150,6 +151,8 @@ export class TrashService {
       const value = data?.[key];
       if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 200);
       if (typeof value === 'number') return String(value);
+      // Relacao como titulo ({value, label}): o nome
+      if (value && typeof value === 'object' && !Array.isArray(value) && titleText(value).trim()) return titleText(value).trim().slice(0, 200);
     }
     return null;
   }
