@@ -88,6 +88,9 @@ export class Food99Client {
   /** Pedir e renovar token: 1 chamada a cada 30 s para o aplicativo todo. */
   private tokenSlot = Promise.resolve();
   private lastTokenCall = 0;
+  /** Lojas autorizadas: 1 chamada por segundo para o aplicativo todo (errno 10005; a 99 conta com folga). */
+  private shopsSlot = Promise.resolve();
+  private lastShopsCall = 0;
 
   get configured() {
     return !!(process.env.FOOD99_APP_ID && process.env.FOOD99_APP_SECRET);
@@ -153,13 +156,35 @@ export class Food99Client {
     return data.url;
   }
 
+  /** Espera a vez da consulta de lojas autorizadas (uma por segundo). */
+  private shopsTurn<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.shopsSlot.then(async () => {
+      const wait = this.lastShopsCall + 2_000 - Date.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      try {
+        return await fn();
+      } catch (err) {
+        // Passou do limite mesmo assim: espera e tenta mais uma vez
+        if (!(err instanceof Food99Error) || err.errno !== 10005) throw err;
+        await new Promise((r) => setTimeout(r, 2_000));
+        return await fn();
+      } finally {
+        this.lastShopsCall = Date.now();
+      }
+    });
+    this.shopsSlot = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
   /** Lojas que autorizaram o aplicativo (com o app_shop_id quando ja ligadas). */
   async authorizedShops(): Promise<Food99Shop[]> {
     const shops: Food99Shop[] = [];
     for (let page = 1; page <= 20; page++) {
-      const params: Record<string, unknown> = { app_id: this.appId, timestamp: Math.floor(Date.now() / 1000), page_no: page, page_size: 15 };
-      params.sign = sign99(params, this.secret);
-      const data = await this.request<{ total_page?: number; shops?: Food99Shop[] }>('POST', '/v3/auth/authorization/getAuthorizedShops', params);
+      const data = await this.shopsTurn(() => {
+        const params: Record<string, unknown> = { app_id: this.appId, timestamp: Math.floor(Date.now() / 1000), page_no: page, page_size: 15 };
+        params.sign = sign99(params, this.secret);
+        return this.request<{ total_page?: number; shops?: Food99Shop[] }>('POST', '/v3/auth/authorization/getAuthorizedShops', params);
+      });
       shops.push(...(data.shops ?? []));
       if (!data.total_page || page >= data.total_page) break;
     }
@@ -172,6 +197,11 @@ export class Food99Client {
 
   async action(token: string, orderId: string, action: 'confirm' | 'ready' | 'delivered') {
     await this.request('POST', `/v1/order/order/${action}`, { auth_token: token, order_id: orderId });
+  }
+
+  /** Codigo que o cliente informa na entrega da propria loja: conclui o pedido (600). */
+  async verifyDeliveryCode(token: string, orderId: string, code: string) {
+    await this.request('POST', '/v1/order/selfdelivery/verifyDeliveryCode', { auth_token: token, order_id: orderId, delivery_code: Number(code) });
   }
 
   async cancel(token: string, orderId: string, reasonId: number, reason: string) {

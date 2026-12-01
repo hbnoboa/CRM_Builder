@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Bike, CheckCircle2, Copy, Clock, ExternalLink, HelpCircle, Link2, Loader2, Play, Plug, Plus, Puzzle, RefreshCw, Square, Store, Unlink, Utensils } from 'lucide-react';
+import { AlertTriangle, Bike, CheckCircle2, Copy, Clock, ExternalLink, HelpCircle, Link2, Loader2, Play, Plug, Plus, Puzzle, RefreshCw, Search, Square, Store, Unlink, Utensils } from 'lucide-react';
 import { toast } from 'sonner';
 import { Link } from '@/i18n/tenant-navigation';
 import { Badge } from '@/components/ui/badge';
@@ -532,6 +532,8 @@ function Food99Dialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
     }
   };
   const newLink = () => save('link', async () => (await api.post<Food99Status>('/delivery/99food/authorize')).data, null);
+  const [shopId, setShopId] = useState('');
+  const findShop = () => save('find', async () => (await api.post<Food99Status>('/delivery/99food/find', { shopId })).data, 'Loja achada: escolha a loja da central abaixo');
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -577,6 +579,16 @@ function Food99Dialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
                   </p>
                 </>
               )}
+            </div>
+
+            {/* Loja autorizada antes de gerar o link (ou depois de vencer) nao chega aqui sozinha */}
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="food99-find">
+              <span className="w-full">A loja já foi autorizada antes (ou o link venceu)? Informe o ID da loja na 99Food, que o dono vê no portal da 99:</span>
+              <Input value={shopId} onChange={(e) => setShopId(e.target.value)} placeholder="ID da loja na 99Food" inputMode="numeric" className="h-8 w-56 text-xs" data-testid="food99-find-id" />
+              <Button size="sm" variant="outline" disabled={busy !== null || shopId.replace(/\D/g, '').length < 5} onClick={() => void findShop()} data-testid="food99-find-button">
+                {busy === 'find' ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Search className="mr-1.5 h-4 w-4" />}
+                Procurar
+              </Button>
             </div>
 
             {(linked > 0 || data.candidates.length > 0) && (
