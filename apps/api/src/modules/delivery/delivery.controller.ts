@@ -47,6 +47,11 @@ class Food99LinkDto {
   appShopId!: string;
 }
 
+class Food99FindDto {
+  @IsString() @MinLength(5) @MaxLength(40)
+  shopId!: string;
+}
+
 class IfoodLinkDto {
   @IsString() @MaxLength(40)
   storeId!: string;
@@ -192,6 +197,16 @@ export class DeliveryController {
   food99Link(@Body() dto: Food99LinkDto, @CurrentUser() user: CurrentUserType) {
     checkModulePermission(user, 'settings', 'canUpdate');
     return this.food99.link(user, dto.storeId, dto.appShopId);
+  }
+
+  @Post('99food/find')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(AuthThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @ApiOperation({ summary: '99Food: acha pelo ID da loja na 99 uma loja autorizada fora da janela do link' })
+  food99Find(@Body() dto: Food99FindDto, @CurrentUser() user: CurrentUserType) {
+    checkModulePermission(user, 'settings', 'canUpdate');
+    return this.food99.find(user, dto.shopId);
   }
 
   @Delete('99food')

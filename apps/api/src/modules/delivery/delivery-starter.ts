@@ -15,7 +15,7 @@ export const PAYMENTS = ['Pago no app', 'Dinheiro na entrega', 'Cartão na entre
 
 /** Ajuda do campo "Código de entrega" (central nova e campo incluido nas centrais antigas). */
 export const DELIVERY_CODE_HELP =
-  'Pedido do iFood com entrega própria: o código que o cliente informa ao receber. Com ele, o pedido é concluído no iFood na hora; sem ele, o iFood conclui quando o cliente confirmar no app.';
+  'Pedido do iFood ou da 99Food com entrega própria: o código que o cliente informa ao receber. Com ele, o pedido é concluído no app na hora; sem ele, o iFood conclui quando o cliente confirmar no app e a 99Food espera o código.';
 
 /** Campo do rascunho do construtor (o mesmo formato serve para incluir em centrais antigas). */
 export interface StarterField {

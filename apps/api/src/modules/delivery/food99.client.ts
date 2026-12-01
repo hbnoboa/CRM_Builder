@@ -174,6 +174,11 @@ export class Food99Client {
     await this.request('POST', `/v1/order/order/${action}`, { auth_token: token, order_id: orderId });
   }
 
+  /** Codigo que o cliente informa na entrega da propria loja: conclui o pedido (600). */
+  async verifyDeliveryCode(token: string, orderId: string, code: string) {
+    await this.request('POST', '/v1/order/selfdelivery/verifyDeliveryCode', { auth_token: token, order_id: orderId, delivery_code: Number(code) });
+  }
+
   async cancel(token: string, orderId: string, reasonId: number, reason: string) {
     await this.request('POST', '/v1/order/order/cancel', { auth_token: token, order_id: orderId, reason_id: reasonId, reason });
   }

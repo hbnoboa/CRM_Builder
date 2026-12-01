@@ -33,6 +33,8 @@ export interface Food99Links {
   stores: Record<string, { storeId: string; store: string; name?: string }>;
   /** Link de autorizacao aberto: so lojas autorizadas enquanto ele vale aparecem para esta empresa. */
   pending?: { url: string; at: number; until: number; candidates?: Array<{ appShopId: string; name: string }> };
+  /** Lojas ja autorizadas achadas pelo ID da loja na 99 (autorizadas fora da janela do link). */
+  found?: Array<{ appShopId: string; name: string }>;
   /** Token de cada loja (cifrado com secret-box). */
   tokens?: Record<string, { token: string; until: number }>;
 }
