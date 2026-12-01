@@ -72,7 +72,7 @@ export interface NormalizedProposal {
 
 export const MAX_TABLES = 8;
 /** Campos por tabela (uma ficha de vistoria passa de 100: item Sim/Nao + avaliacao + fotos). */
-export const MAX_FIELDS = 150;
+export const MAX_FIELDS = 200;
 export const RESERVED = new Set(['id', 'createdat', 'updatedat', 'deletedat', 'tenantid']);
 export const FULL_WIDTH: ReadonlySet<string> = new Set(['textarea', 'section-title', 'signature', 'map', 'sub-entity']);
 export const CHOICE: ReadonlySet<string> = new Set(['select', 'multiselect']);
