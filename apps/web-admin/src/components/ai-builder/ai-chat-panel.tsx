@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, Check, ImagePlus, Loader2, Lock, MessageSquare, Send, Sparkles } from 'lucide-react';
+import { AlertTriangle, Check, FileText, ImagePlus, Loader2, Lock, MessageSquare, Paperclip, Send, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -19,39 +19,52 @@ import type { AiChatMessage } from '@/hooks/use-ai-builder';
 export function useAiConversation<R extends { reply: string; proposal: Record<string, unknown> }>(
   endpoint: string,
   extra?: Record<string, unknown>,
-  /** Envia como formulario (payload + imagens), para assistentes que aceitam imagem. */
-  options?: { multipart?: boolean },
+  /**
+   * multipart: sempre formulario (payload + imagens). documents: anexos de documento; vai
+   * formulario so quando ha anexo, e o texto lido volta nas mensagens seguintes.
+   */
+  options?: { multipart?: boolean; documents?: boolean; fileField?: string },
 ) {
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
   const [result, setResult] = useState<R | null>(null);
   const [pending, setPending] = useState(false);
+  /** Texto dos documentos ja lidos (o servidor devolve; o arquivo nao fica guardado). */
+  const [documents, setDocuments] = useState<Array<{ name: string; text: string }>>([]);
 
   const send = useCallback(
     async (content: string, files: File[] = []): Promise<boolean> => {
-      const text = content.trim() || (files.length ? 'Use esta imagem como modelo.' : '');
+      const images = files.filter((f) => f.type.startsWith('image/'));
+      const docs = files.filter((f) => !f.type.startsWith('image/'));
+      const text = content.trim() || (docs.length ? 'Monte conforme o documento.' : files.length ? 'Use esta imagem como modelo.' : '');
       if (!text || pending) return false;
       const before = messages;
-      const thumbs = files.map((f) => URL.createObjectURL(f));
-      const next: AiChatMessage[] = [...before, { role: 'user', content: text, ...(thumbs.length ? { images: thumbs } : {}) }];
+      const thumbs = images.map((f) => URL.createObjectURL(f));
+      const next: AiChatMessage[] = [...before, {
+        role: 'user', content: text, ...(thumbs.length ? { images: thumbs } : {}), ...(docs.length ? { files: docs.map((f) => f.name) } : {}),
+      }];
       setMessages(next);
       setPending(true);
       try {
         const body = {
           messages: next.slice(-30).map(({ role, content: c }) => ({ role, content: c })),
           ...(result ? { currentProposal: result.proposal } : {}),
+          ...(options?.documents && documents.length ? { documents } : {}),
           ...(extra || {}),
         };
         let payload: unknown = body;
-        if (options?.multipart) {
+        const asForm = options?.multipart || (options?.documents && files.length > 0);
+        if (asForm) {
           const form = new FormData();
           form.append('payload', JSON.stringify(body));
-          files.forEach((f) => form.append('images', f));
+          files.forEach((f) => form.append(options?.fileField ?? 'images', f));
           payload = form;
         }
         const { data } = await api.post<R>(endpoint, payload, {
           timeout: 240_000,
-          ...(options?.multipart ? { headers: { 'Content-Type': 'multipart/form-data' } } : {}),
+          ...(asForm ? { headers: { 'Content-Type': 'multipart/form-data' } } : {}),
         });
+        const read = (data as { documents?: Array<{ name: string; text: string }> }).documents;
+        if (options?.documents && read) setDocuments(read);
         setResult(data);
         setMessages([...next, { role: 'assistant', content: data.reply }]);
         return true;
@@ -63,12 +76,13 @@ export function useAiConversation<R extends { reply: string; proposal: Record<st
         setPending(false);
       }
     },
-    [endpoint, extra, messages, pending, result, options?.multipart],
+    [endpoint, extra, messages, pending, result, documents, options?.multipart, options?.documents, options?.fileField],
   );
 
   const reset = useCallback(() => {
     setMessages([]);
     setResult(null);
+    setDocuments([]);
   }, []);
 
   /** Mexida a mao na proposta (sem IA): a proxima mensagem ja parte dela. */
@@ -84,6 +98,8 @@ interface AiChatPanelProps {
   onSend: (text: string, files?: File[]) => Promise<boolean>;
   /** Deixa anexar imagens (modelo de pagina, fotos). */
   allowImages?: boolean;
+  /** Deixa anexar documentos (Word, PDF, planilha, texto) alem de imagens. */
+  allowDocuments?: boolean;
   /** Texto da protecao de dados embaixo da caixa (padrao: so nomes de tabelas e campos). */
   privacyNote?: string;
   subtitle: string;
@@ -95,14 +111,22 @@ interface AiChatPanelProps {
   disabled?: boolean;
 }
 
-export function AiChatPanel({ messages, pending, hasResult, onSend, subtitle, examples, placeholder, changePlaceholder, header, disabled, allowImages, privacyNote }: AiChatPanelProps) {
+const IMAGE_TYPE = /^image\/(jpeg|png|webp|gif)$/;
+const DOC_EXTENSION = /\.(docx|pdf|xlsx|xls|csv|txt|md)$/i;
+const DOC_ACCEPT = '.docx,.pdf,.xlsx,.xls,.csv,.txt,.md,image/jpeg,image/png,image/webp,image/gif';
+
+export function AiChatPanel({ messages, pending, hasResult, onSend, subtitle, examples, placeholder, changePlaceholder, header, disabled, allowImages, allowDocuments, privacyNote }: AiChatPanelProps) {
   const [input, setInput] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
+  const attachable = allowImages || allowDocuments;
   const addFiles = (list: FileList | File[]) => {
-    const images = Array.from(list).filter((f) => /^image\/(jpeg|png|webp|gif)$/.test(f.type));
-    if (images.some((f) => f.size > 5 * 1024 * 1024)) toast.error('Cada imagem pode ter até 5 MB.');
-    setFiles((prev) => [...prev, ...images.filter((f) => f.size <= 5 * 1024 * 1024)].slice(0, 3));
+    const all = Array.from(list);
+    const ok = all.filter((f) => IMAGE_TYPE.test(f.type) || (allowDocuments && DOC_EXTENSION.test(f.name)));
+    if (ok.length < all.length) toast.error(allowDocuments ? 'Dá para anexar Word (.docx), PDF, planilha (.xlsx ou .csv), texto (.txt ou .md) ou imagem.' : 'Dá para anexar só imagens.');
+    const max = (f: File) => (IMAGE_TYPE.test(f.type) ? 5 : 10) * 1024 * 1024;
+    if (ok.some((f) => f.size > max(f))) toast.error('Cada imagem pode ter até 5 MB e cada documento até 10 MB.');
+    setFiles((prev) => [...prev, ...ok.filter((f) => f.size <= max(f))].slice(0, 3));
   };
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -165,6 +189,13 @@ export function AiChatPanel({ messages, pending, hasResult, onSend, subtitle, ex
                     {m.images.map((src) => <img key={src} src={src} alt="" className="h-16 w-16 rounded-md object-cover" />)}
                   </span>
                 )}
+                {m.files && m.files.length > 0 && (
+                  <span className="mb-1.5 flex flex-wrap gap-1.5">
+                    {m.files.map((name) => (
+                      <span key={name} className="flex items-center gap-1 rounded-md bg-primary-foreground/15 px-2 py-1 text-xs"><FileText className="h-3.5 w-3.5" /> {name}</span>
+                    ))}
+                  </span>
+                )}
                 {m.content}
               </div>
             </div>
@@ -178,15 +209,21 @@ export function AiChatPanel({ messages, pending, hasResult, onSend, subtitle, ex
         </div>
 
         <div className="space-y-2"
-          onDragOver={allowImages ? (e) => e.preventDefault() : undefined}
-          onDrop={allowImages ? (e) => { e.preventDefault(); addFiles(e.dataTransfer.files); } : undefined}>
+          onDragOver={attachable ? (e) => e.preventDefault() : undefined}
+          onDrop={attachable ? (e) => { e.preventDefault(); addFiles(e.dataTransfer.files); } : undefined}>
           {files.length > 0 && (
             <div className="flex flex-wrap gap-2" data-testid="ai-attachments">
               {files.map((f, i) => (
                 <span key={`${f.name}-${i}`} className="relative">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={URL.createObjectURL(f)} alt={f.name} className="h-14 w-14 rounded-md border object-cover" />
-                  <button type="button" onClick={() => setFiles(files.filter((_, j) => j !== i))} aria-label="Tirar imagem"
+                  {IMAGE_TYPE.test(f.type) ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={URL.createObjectURL(f)} alt={f.name} className="h-14 w-14 rounded-md border object-cover" />
+                  ) : (
+                    <span className="flex h-14 max-w-48 items-center gap-1.5 rounded-md border bg-muted/40 px-2.5 text-xs" title={f.name}>
+                      <FileText className="h-4 w-4 shrink-0 text-muted-foreground" /> <span className="truncate">{f.name}</span>
+                    </span>
+                  )}
+                  <button type="button" onClick={() => setFiles(files.filter((_, j) => j !== i))} aria-label={`Tirar ${f.name}`}
                     className="absolute -right-1.5 -top-1.5 rounded-full bg-foreground px-1 text-[10px] leading-4 text-background">×</button>
                 </span>
               ))}
@@ -195,7 +232,7 @@ export function AiChatPanel({ messages, pending, hasResult, onSend, subtitle, ex
           <Textarea
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            onPaste={allowImages ? (e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } } : undefined}
+            onPaste={attachable ? (e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } } : undefined}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
@@ -209,18 +246,19 @@ export function AiChatPanel({ messages, pending, hasResult, onSend, subtitle, ex
             data-testid="ai-input"
             data-tour="ai-chat-input"
           />
-          <div className={cn('flex items-center justify-between gap-2', allowImages && 'flex-col-reverse items-stretch')}>
+          <div className={cn('flex items-center justify-between gap-2', attachable && 'flex-col-reverse items-stretch')}>
             <p className="flex items-center gap-1 text-[11px] text-muted-foreground">
               <Lock className="h-3 w-3" /> {privacyNote ?? 'A IA vê só os nomes das tabelas e campos, nunca os seus registros.'}
             </p>
-            <span className={cn('flex shrink-0 items-center gap-1.5', allowImages && 'justify-end')}>
+            <span className={cn('flex shrink-0 items-center gap-1.5', attachable && 'justify-end')}>
               <VoiceButton value={input} onChange={setInput} disabled={pending || disabled} />
-              {allowImages && (
+              {attachable && (
                 <>
-                  <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple className="hidden" data-testid="ai-image-input"
+                  <input ref={fileInput} type="file" accept={allowDocuments ? DOC_ACCEPT : 'image/jpeg,image/png,image/webp,image/gif'} multiple className="hidden" data-testid="ai-image-input"
                     onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ''; }} />
-                  <Button size="sm" variant="outline" onClick={() => fileInput.current?.click()} disabled={pending || disabled || files.length >= 3} title="Enviar imagem de modelo ou foto (até 3)" data-testid="ai-attach">
-                    <ImagePlus className="mr-1.5 h-4 w-4" /> Imagem
+                  <Button size="sm" variant="outline" onClick={() => fileInput.current?.click()} disabled={pending || disabled || files.length >= 3}
+                    title={allowDocuments ? 'Anexar documento (Word, PDF, planilha, texto) ou imagem (até 3)' : 'Enviar imagem de modelo ou foto (até 3)'} data-testid="ai-attach">
+                    {allowDocuments ? <><Paperclip className="mr-1.5 h-4 w-4" /> Anexar</> : <><ImagePlus className="mr-1.5 h-4 w-4" /> Imagem</>}
                   </Button>
                 </>
               )}

@@ -11,7 +11,6 @@ import { PdfGeneratorService } from '../pdf/pdf-generator.service';
 import type { PdfTemplateContent } from '../pdf/interfaces/pdf-element.interface';
 import { AuditService } from '../audit/audit.service';
 import { AiBuilderService } from './ai-builder.service';
-import { AiProposeDto } from './ai-builder.dto';
 import { AiWorkspaceApplyDto, AiWorkspacePdfPreviewDto } from './ai-workspace.dto';
 import { creationOrder, slugify, uniqueKey } from './ai-proposal-normalizer';
 import { normalizeDashboard, type KeptWidget } from './dashboard-proposal';
@@ -24,6 +23,8 @@ import type { CreateAutomationDto } from '../entity-automation/dto/create-automa
 import { CustomRoleService } from '../custom-role/custom-role.service';
 import type { CreateCustomRoleDto } from '../custom-role/dto/custom-role.dto';
 import { AI_WORKSPACE_JSON_SCHEMA, AI_WORKSPACE_SYSTEM_PROMPT } from './workspace-prompt';
+import { DOC_MAX_FILES, documentsContext, readAttachments } from './document-text';
+import type { AiWorkspaceProposeDto } from './ai-workspace.dto';
 import {
   dashboardToDraft, entityToDraft, normalizeWorkspace, pdfToDraft,
   type BaseDashboard, type BaseEntity, type ChangeKind, type ChangeModule, type NormalizedWorkspace, type RawField,
@@ -237,8 +238,13 @@ export class AiWorkspaceService {
     }));
   }
 
-  async propose(dto: AiProposeDto, user: CurrentUser) {
+  async propose(dto: AiWorkspaceProposeDto, user: CurrentUser, files: Express.Multer.File[] = []) {
     const tenantId = getEffectiveTenantId(user);
+    // Documentos: os desta mensagem viram texto; os de antes a tela manda de volta (o arquivo nao fica)
+    const attached = await readAttachments(files);
+    const byName = new Map((dto.documents ?? []).map((d) => [d.name, { name: d.name, text: d.text }]));
+    for (const d of attached.documents) byName.set(d.name, d);
+    const documents = [...byName.values()].slice(-DOC_MAX_FILES);
     const { base, kept } = await this.loadBase(user);
     const raw = this.parseDraft(dto.currentProposal);
     const current = raw ? normalizeWorkspace(raw, base, kept).draft : null;
@@ -264,11 +270,13 @@ export class AiWorkspaceService {
       '',
       'AUTOMAÇÕES QUE JÁ EXISTEM (no formato do rascunho; "person" é o código de alguém da equipe):',
       base.automations.length ? JSON.stringify(base.automations.map(automationToDraft)) : '(nenhuma)',
+      ...documentsContext(documents),
     ];
-    const output = await this.ai.ask('workspace', tenantId, AI_WORKSPACE_SYSTEM_PROMPT, AI_WORKSPACE_JSON_SCHEMA, context, dto, current, base.schema);
+    const output = await this.ai.ask('workspace', tenantId, AI_WORKSPACE_SYSTEM_PROMPT, AI_WORKSPACE_JSON_SCHEMA, context, dto, current, base.schema, undefined, attached.images);
     // O rascunho guarda o que ja estava nele: o que a IA esqueceu de repetir continua
     const merged = mergeForgotten(output, current);
-    return this.present(normalizeWorkspace(merged, base, kept), user);
+    const shown = await this.present(normalizeWorkspace(merged, base, kept), user);
+    return { ...shown, warnings: [...attached.warnings, ...shown.warnings], documents };
   }
 
   /** Rascunho mexido a mao: confere e desenha de novo (sem IA, sem custo). */

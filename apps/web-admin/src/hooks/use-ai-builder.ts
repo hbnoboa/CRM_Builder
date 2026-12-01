@@ -8,6 +8,8 @@ export interface AiChatMessage {
   content: string;
   /** Miniaturas das imagens enviadas (so na tela; nao voltam para a IA). */
   images?: string[];
+  /** Nomes dos documentos anexados (o texto fica com a conversa, o arquivo nao). */
+  files?: string[];
 }
 
 export interface AiPreviewTable {
