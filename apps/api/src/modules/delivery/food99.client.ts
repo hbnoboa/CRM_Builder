@@ -88,7 +88,7 @@ export class Food99Client {
   /** Pedir e renovar token: 1 chamada a cada 30 s para o aplicativo todo. */
   private tokenSlot = Promise.resolve();
   private lastTokenCall = 0;
-  /** Lojas autorizadas: 1 chamada por segundo para o aplicativo todo (errno 10005). */
+  /** Lojas autorizadas: 1 chamada por segundo para o aplicativo todo (errno 10005; a 99 conta com folga). */
   private shopsSlot = Promise.resolve();
   private lastShopsCall = 0;
 
@@ -159,10 +159,18 @@ export class Food99Client {
   /** Espera a vez da consulta de lojas autorizadas (uma por segundo). */
   private shopsTurn<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.shopsSlot.then(async () => {
-      const wait = this.lastShopsCall + 1_100 - Date.now();
+      const wait = this.lastShopsCall + 2_000 - Date.now();
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-      this.lastShopsCall = Date.now();
-      return fn();
+      try {
+        return await fn();
+      } catch (err) {
+        // Passou do limite mesmo assim: espera e tenta mais uma vez
+        if (!(err instanceof Food99Error) || err.errno !== 10005) throw err;
+        await new Promise((r) => setTimeout(r, 2_000));
+        return await fn();
+      } finally {
+        this.lastShopsCall = Date.now();
+      }
     });
     this.shopsSlot = run.then(() => undefined, () => undefined);
     return run;
