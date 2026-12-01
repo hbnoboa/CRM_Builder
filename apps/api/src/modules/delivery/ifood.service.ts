@@ -38,6 +38,14 @@ const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.
 const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }).replace(/\u00a0/g, ' ');
 
 /**
+ * Motivos de cancelamento que o iFood manda como codigo (o cliente cancelou pelo app).
+ * Codigo sem traducao aqui fica como veio. Inclua os novos conforme aparecerem nos pedidos.
+ */
+const IFOOD_CANCEL_REASONS: Record<string, string> = {
+  order__cant_receive: 'o cliente não vai poder receber',
+};
+
+/**
  * Conector do iFood (fase 2), aplicativo distribuido: cada empresa autoriza com o
  * codigo do dono (prova que as lojas sao dela) e so liga lojas que o dono liberou.
  * Le a fila de eventos das lojas ligadas a cada 30 s, com a autorizacao de cada
@@ -590,7 +598,10 @@ export class IfoodService implements OnModuleInit, OnModuleDestroy {
   private cancelReason(ev: IfoodEvent): string {
     const m = ev.metadata ?? {};
     for (const k of ['CANCEL_REASON', 'cancelReason', 'reason', 'REASON', 'description']) {
-      if (typeof m[k] === 'string' && m[k]) return `iFood: ${m[k] as string}`;
+      if (typeof m[k] === 'string' && m[k]) {
+        const text = (m[k] as string).trim();
+        return `iFood: ${IFOOD_CANCEL_REASONS[text.toLowerCase()] ?? text}`;
+      }
     }
     return 'Cancelado no iFood';
   }
