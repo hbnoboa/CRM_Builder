@@ -61,7 +61,7 @@ export function WorkspaceBuilder() {
   const { hasModulePermission } = usePermissions();
   const locale = useLocale();
   const { data: state, isLoading, refetch } = useWorkspaceState();
-  const chat = useAiConversation<WorkspaceResult>('/ai-builder/workspace/propose', undefined, { documents: true, fileField: 'files' });
+  const chat = useAiConversation<WorkspaceResult>('/ai-builder/workspace/propose', undefined, { documents: true, fileField: 'files', background: true });
   const { result, replaceResult } = chat;
   const applyDraft = useWorkspaceApply();
   const [tab, setTab] = useState<Tab>('tables');

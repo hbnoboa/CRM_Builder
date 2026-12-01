@@ -23,7 +23,7 @@ export function useAiConversation<R extends { reply: string; proposal: Record<st
    * multipart: sempre formulario (payload + imagens). documents: anexos de documento; vai
    * formulario so quando ha anexo, e o texto lido volta nas mensagens seguintes.
    */
-  options?: { multipart?: boolean; documents?: boolean; fileField?: string },
+  options?: { multipart?: boolean; documents?: boolean; fileField?: string; background?: boolean },
 ) {
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
   const [result, setResult] = useState<R | null>(null);
@@ -59,10 +59,21 @@ export function useAiConversation<R extends { reply: string; proposal: Record<st
           files.forEach((f) => form.append(options?.fileField ?? 'images', f));
           payload = form;
         }
-        const { data } = await api.post<R>(endpoint, payload, {
-          timeout: 240_000,
-          ...(asForm ? { headers: { 'Content-Type': 'multipart/form-data' } } : {}),
-        });
+        const headers = asForm ? { headers: { 'Content-Type': 'multipart/form-data' } } : {};
+        let data: R;
+        if (options?.background) {
+          // Documento grande passa de 60 s: o pedido roda no servidor e a tela acompanha
+          const started = await api.post<{ jobId: string }>(`${endpoint}?async=1`, payload, { timeout: 60_000, ...headers });
+          const until = Date.now() + 5 * 60_000;
+          for (;;) {
+            await new Promise((r) => setTimeout(r, 2500));
+            const { data: step } = await api.get<{ done: boolean; result?: R }>(`${endpoint}/${started.data.jobId}`, { timeout: 30_000 });
+            if (step.done && step.result) { data = step.result; break; }
+            if (Date.now() > until) throw new Error('O assistente demorou demais. Tente de novo.');
+          }
+        } else {
+          data = (await api.post<R>(endpoint, payload, { timeout: 240_000, ...headers })).data;
+        }
         const read = (data as { documents?: Array<{ name: string; text: string }> }).documents;
         if (options?.documents && read) setDocuments(read);
         setResult(data);
@@ -76,7 +87,7 @@ export function useAiConversation<R extends { reply: string; proposal: Record<st
         setPending(false);
       }
     },
-    [endpoint, extra, messages, pending, result, documents, options?.multipart, options?.documents, options?.fileField],
+    [endpoint, extra, messages, pending, result, documents, options?.multipart, options?.documents, options?.fileField, options?.background],
   );
 
   const reset = useCallback(() => {
@@ -202,7 +213,7 @@ export function AiChatPanel({ messages, pending, hasResult, onSend, subtitle, ex
           ))}
           {pending && (
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin" /> Montando a proposta… (leva de 10 a 30 segundos)
+              <Loader2 className="h-4 w-4 animate-spin" /> Montando a proposta… (leva de 10 a 30 segundos; com documento, até 2 minutos)
             </div>
           )}
           <div ref={endRef} />

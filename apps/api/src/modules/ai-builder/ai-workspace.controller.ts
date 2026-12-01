@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, HttpCode, HttpStatus, Post, Res, UploadedFiles, UseGuards, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UploadedFiles, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
@@ -53,7 +53,11 @@ export class AiWorkspaceController {
   @Throttle({ default: { limit: 15, ttl: 60000 } })
   @UseInterceptors(FilesInterceptor('files', DOC_MAX_FILES, DOCUMENT_UPLOAD))
   @ApiOperation({ summary: 'Conversa: devolve o rascunho atualizado (nada muda). JSON, ou multipart: payload (JSON) + files (documentos e imagens)' })
-  async propose(@Body() body: Record<string, unknown>, @UploadedFiles() files: Express.Multer.File[] | undefined, @CurrentUser() user: CurrentUserType) {
+  async propose(
+    @Body() body: Record<string, unknown>, @UploadedFiles() files: Express.Multer.File[] | undefined, @CurrentUser() user: CurrentUserType,
+    /** async=1: devolve { jobId } na hora e a tela acompanha em GET propose/:jobId (documento grande passa de 60 s) */
+    @Query('async') async?: string,
+  ) {
     checkBuilder(user);
     // Com anexos o pedido vem em multipart (payload em texto); sem anexos, JSON como antes
     let raw: unknown = body;
@@ -67,7 +71,17 @@ export class AiWorkspaceController {
     const dto = plainToInstance(AiWorkspaceProposeDto, raw);
     const errors = await validate(dto, { whitelist: true, forbidNonWhitelisted: true });
     if (errors.length) throw new BadRequestException('Pedido inválido.');
+    if (async === '1') return this.service.startPropose(dto, user, files || []);
     return this.service.propose(dto, user, files || []);
+  }
+
+  @Get('propose/:jobId')
+  @UseGuards(AuthThrottlerGuard)
+  @Throttle({ default: { limit: 120, ttl: 60000 } })
+  @ApiOperation({ summary: 'Andamento de uma proposta pedida com async=1: { done: false } ou { done: true, result }' })
+  proposeResult(@Param('jobId', new ParseUUIDPipe()) jobId: string, @CurrentUser() user: CurrentUserType) {
+    checkBuilder(user);
+    return this.service.proposeResult(jobId, user);
   }
 
   @Post('preview')
