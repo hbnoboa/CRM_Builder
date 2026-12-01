@@ -88,6 +88,9 @@ export class Food99Client {
   /** Pedir e renovar token: 1 chamada a cada 30 s para o aplicativo todo. */
   private tokenSlot = Promise.resolve();
   private lastTokenCall = 0;
+  /** Lojas autorizadas: 1 chamada por segundo para o aplicativo todo (errno 10005). */
+  private shopsSlot = Promise.resolve();
+  private lastShopsCall = 0;
 
   get configured() {
     return !!(process.env.FOOD99_APP_ID && process.env.FOOD99_APP_SECRET);
@@ -153,13 +156,27 @@ export class Food99Client {
     return data.url;
   }
 
+  /** Espera a vez da consulta de lojas autorizadas (uma por segundo). */
+  private shopsTurn<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.shopsSlot.then(async () => {
+      const wait = this.lastShopsCall + 1_100 - Date.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      this.lastShopsCall = Date.now();
+      return fn();
+    });
+    this.shopsSlot = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
   /** Lojas que autorizaram o aplicativo (com o app_shop_id quando ja ligadas). */
   async authorizedShops(): Promise<Food99Shop[]> {
     const shops: Food99Shop[] = [];
     for (let page = 1; page <= 20; page++) {
-      const params: Record<string, unknown> = { app_id: this.appId, timestamp: Math.floor(Date.now() / 1000), page_no: page, page_size: 15 };
-      params.sign = sign99(params, this.secret);
-      const data = await this.request<{ total_page?: number; shops?: Food99Shop[] }>('POST', '/v3/auth/authorization/getAuthorizedShops', params);
+      const data = await this.shopsTurn(() => {
+        const params: Record<string, unknown> = { app_id: this.appId, timestamp: Math.floor(Date.now() / 1000), page_no: page, page_size: 15 };
+        params.sign = sign99(params, this.secret);
+        return this.request<{ total_page?: number; shops?: Food99Shop[] }>('POST', '/v3/auth/authorization/getAuthorizedShops', params);
+      });
       shops.push(...(data.shops ?? []));
       if (!data.total_page || page >= data.total_page) break;
     }

@@ -482,7 +482,9 @@ export class Food99Service implements OnModuleInit {
         // Concluir na 99 pede o codigo que o cliente informa ao receber
         if (!code) { waitingCode = true; return; }
         checkingCode = true;
+        this.logger.log(`99Food conferindo o codigo de entrega pedido=${orderId}`);
         await this.client.verifyDeliveryCode(tk, orderId, code);
+        this.logger.log(`99Food codigo de entrega aceito pedido=${orderId}`);
       });
       if (waitingCode && user.id) {
         await this.notifications.notifyUser(user.id, {
