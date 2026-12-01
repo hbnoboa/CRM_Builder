@@ -133,8 +133,9 @@ export class Food99Service implements OnModuleInit {
       ...base,
       configured: true,
       pending: pending ? { url: pending.url, until: new Date(pending.until).toISOString() } : null,
-      // Lojas autorizadas na 99 enquanto o link desta empresa estava aberto, ainda sem loja da central
-      candidates: (pending?.candidates ?? []).filter((c) => !f?.stores?.[c.appShopId]),
+      // Lojas autorizadas na 99 enquanto o link desta empresa estava aberto, ou achadas pelo ID
+      // da loja, ainda sem loja da central
+      candidates: this.candidatesOf(f).filter((c) => !f?.stores?.[c.appShopId]),
       stores: rows.map((r) => {
         const link = byStore.get(r.id);
         return { id: r.id, name: String((r.data as Record<string, unknown>).nome ?? ''), appShopId: link?.appShopId ?? null, shopName: link?.name ?? null };
@@ -164,7 +165,7 @@ export class Food99Service implements OnModuleInit {
     const tenantId = getEffectiveTenantId(user);
     const cfg = await this.delivery.config(tenantId);
     if (!cfg) throw new BadRequestException('Monte a central de pedidos antes.');
-    const candidate = cfg.food99?.pending?.candidates?.find((c) => c.appShopId === appShopId);
+    const candidate = this.candidatesOf(cfg.food99).find((c) => c.appShopId === appShopId);
     if (!candidate) throw new BadRequestException('Essa loja não foi autorizada pelo link desta empresa. Gere o link e peça ao dono para autorizar de novo.');
     const e = await this.delivery.entities(tenantId, cfg);
     const store = await this.prisma.entityData.findFirst({ where: { id: storeId, tenantId, entityId: e.stores.id, deletedAt: null } });
@@ -179,6 +180,40 @@ export class Food99Service implements OnModuleInit {
     e.orders = await this.delivery.ensureOption(e.orders, 'loja', storeName);
     // Ligada aqui: sai da lista das outras empresas com link aberto
     await this.forget(appShopId, tenantId);
+    return this.status(user);
+  }
+
+  /** Lojas para ligar: as autorizadas com o link aberto e as achadas pelo ID da loja. */
+  private candidatesOf(f?: Food99Links) {
+    const open = f?.pending && f.pending.until > Date.now() ? f.pending.candidates ?? [] : [];
+    const all = [...open, ...(f?.found ?? [])];
+    return all.filter((c, i) => all.findIndex((x) => x.appShopId === c.appShopId) === i);
+  }
+
+  /**
+   * Loja autorizada fora da janela do link (antes de gerar o link, ou depois de vencer): a
+   * pessoa informa o ID da loja na 99Food, que so o dono ve no portal dele. Nao lista as
+   * lojas autorizadas: a lista da 99 traz as lojas de todas as empresas.
+   */
+  async find(user: CurrentUser, shopId: string) {
+    if (!this.client.configured) throw new BadRequestException('O conector da 99Food ainda não está ligado neste servidor.');
+    const tenantId = getEffectiveTenantId(user);
+    const cfg = await this.delivery.config(tenantId);
+    if (!cfg) throw new BadRequestException('Monte a central de pedidos antes.');
+    const wanted = shopId.replace(/\D/g, '');
+    let shops: Awaited<ReturnType<Food99Client['authorizedShops']>>;
+    try {
+      shops = await this.client.authorizedShops();
+    } catch (err) {
+      throw new BadRequestException(`Não deu para consultar a 99Food agora: ${(err as Error).message}`);
+    }
+    const shop = shops.find((s) => String(s.shop_id) === wanted && s.app_shop_id);
+    if (!wanted || !shop) throw new NotFoundException('Essa loja não está autorizada para o CRM Builder na 99Food. Confira o ID da loja ou peça ao dono para autorizar pelo link.');
+    const appShopId = String(shop.app_shop_id);
+    if (await this.tenantOf(appShopId, tenantId)) throw new ConflictException('Essa loja da 99Food já está ligada a outra empresa.');
+    this.logger.log(`99Food: loja ${appShopId} achada pelo ID (empresa ${tenantId})`);
+    const found = (cfg.food99?.found ?? []).filter((c) => c.appShopId !== appShopId);
+    await this.patch(tenantId, { found: [...found, { appShopId, name: shop.shop_name || `Loja ${appShopId.slice(0, 8)}` }] });
     return this.status(user);
   }
 
@@ -222,8 +257,11 @@ export class Food99Service implements OnModuleInit {
   /** Tira a loja da lista de lojas para ligar das outras empresas. */
   private async forget(appShopId: string, except?: string) {
     for (const t of await this.tenants()) {
-      if (t.tenantId === except || !t.f.pending?.candidates?.some((c) => c.appShopId === appShopId)) continue;
-      await this.patch(t.tenantId, { pending: { ...t.f.pending, candidates: t.f.pending.candidates.filter((c) => c.appShopId !== appShopId) } });
+      if (t.tenantId === except) continue;
+      if (t.f.pending?.candidates?.some((c) => c.appShopId === appShopId)) {
+        await this.patch(t.tenantId, { pending: { ...t.f.pending, candidates: t.f.pending.candidates.filter((c) => c.appShopId !== appShopId) } });
+      }
+      if (t.f.found?.some((c) => c.appShopId === appShopId)) await this.patch(t.tenantId, { found: t.f.found.filter((c) => c.appShopId !== appShopId) });
     }
   }
 
@@ -231,7 +269,11 @@ export class Food99Service implements OnModuleInit {
 
   async handle(ev: Food99Event) {
     const data = (typeof ev.data === 'string' ? {} : ev.data ?? {}) as Record<string, unknown>;
-    if (ev.type === 'shopBindStatus') return this.onBind(data);
+    if (ev.type === 'shopBindStatus') {
+      // So ids e codigos da 99: mostra que o aviso de vinculo chegou
+      this.logger.log(`99Food aviso shopBindStatus ${String(data.bindStatus ?? '-')} lojas=${JSON.stringify(data.appShopIDList ?? [])}`);
+      return this.onBind(data);
+    }
     if (!ev.app_shop_id) return;
     const t = await this.tenantOf(ev.app_shop_id);
     if (!t) {
@@ -398,7 +440,11 @@ export class Food99Service implements OnModuleInit {
     if (!cfg?.food99?.on || entity.slug !== cfg.tables.orders) return;
     const orderId = typeof current.codigo_app === 'string' ? current.codigo_app : '';
     if (!ORDER_ID.test(orderId) || this.label(entity as Entity, 'app', current.app) !== '99Food') return;
-    if (previous.situacao === current.situacao) return;
+    const to0 = this.label(entity as Entity, 'situacao', current.situacao);
+    const code = String(current.codigo_entrega ?? '').replace(/\D/g, '');
+    // Codigo preenchido depois de marcar Entregue tambem conclui na 99
+    const codeAdded = to0 === 'Entregue' && !!code && code !== String(previous.codigo_entrega ?? '').replace(/\D/g, '');
+    if (previous.situacao === current.situacao && !codeAdded) return;
     // A loja do pedido diz qual token usar
     const storeLabel = this.label(entity as Entity, 'loja', current.loja);
     const appShopId = Object.entries(cfg.food99.stores ?? {}).find(([, l]) => l.store === storeLabel)?.[0]
@@ -408,6 +454,8 @@ export class Food99Service implements OnModuleInit {
     const to = this.label(entity as Entity, 'situacao', current.situacao);
     const numero = String(current.numero ?? '');
     let reached = from;
+    let checkingCode = false;
+    let waitingCode = false;
     try {
       await this.withToken(tenantId, appShopId, async (tk) => {
         if (to === 'Cancelado') {
@@ -415,7 +463,7 @@ export class Food99Service implements OnModuleInit {
           await this.client.cancel(tk, orderId, OTHER_REASON, reason.slice(0, 250));
           return;
         }
-        if (rank(to) <= rank(from)) return; // a 99 nao volta situacao
+        if (previous.situacao !== current.situacao && rank(to) <= rank(from)) return; // a 99 nao volta situacao
         if (rank(from) < rank('Aceito')) {
           await this.client.action(tk, orderId, 'confirm');
           reached = 'Aceito';
@@ -428,18 +476,34 @@ export class Food99Service implements OnModuleInit {
         if (to !== 'Entregue') return;
         // Entregue: so na entrega da propria loja; nas outras a 99 conclui
         const detail = await this.client.orderDetail(tk, orderId);
-        if (detail.delivery_type === 2 && (detail.status ?? 0) < 600) await this.client.action(tk, orderId, 'delivered');
+        if (detail.delivery_type !== 2 || (detail.status ?? 0) >= 600) return;
+        if ((detail.status ?? 0) < 500) await this.client.action(tk, orderId, 'delivered');
+        reached = 'Entregue';
+        // Concluir na 99 pede o codigo que o cliente informa ao receber
+        if (!code) { waitingCode = true; return; }
+        checkingCode = true;
+        await this.client.verifyDeliveryCode(tk, orderId, code);
       });
+      if (waitingCode && user.id) {
+        await this.notifications.notifyUser(user.id, {
+          type: 'info',
+          title: 'Entregue aqui; na 99Food falta o código de entrega',
+          message: `Pedido ${numero}: para concluir na 99Food, abra o pedido e preencha o código de entrega que o cliente informa.`,
+        }, tenantId).catch(() => {});
+      }
     } catch (err) {
       const message = (err as Error).message;
       this.logger.warn(`99Food ${from} -> ${to} pedido=${orderId}: ${message}`);
       const e = await this.delivery.entities(tenantId, cfg);
-      const patch = { situacao: reached === from ? previous.situacao : this.delivery.optionValue(e.orders, 'situacao', reached) };
+      // Codigo que nao conferiu: o pedido fica entregue, o codigo sai para tentar de novo
+      const patch: Record<string, unknown> = checkingCode
+        ? { codigo_entrega: '' }
+        : { situacao: reached === from ? previous.situacao : this.delivery.optionValue(e.orders, 'situacao', reached) };
       await this.dataService.updateFromSite(e.orders, recordId, patch, ACTOR, { notify: false }).catch(() => {});
       if (user.id) {
-        await this.notifications.notifyUser(user.id, {
-          type: 'error', title: 'A 99Food não aceitou a mudança', message: `Pedido ${numero}: ${to}. ${message}`,
-        }, tenantId).catch(() => {});
+        await this.notifications.notifyUser(user.id, checkingCode
+          ? { type: 'error', title: 'A 99Food não aceitou o código de entrega', message: `Pedido ${numero}: ${message}. Confira o código com o cliente e preencha de novo.` }
+          : { type: 'error', title: 'A 99Food não aceitou a mudança', message: `Pedido ${numero}: ${to}. ${message}` }, tenantId).catch(() => {});
       }
     }
   };
