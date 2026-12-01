@@ -186,6 +186,34 @@ export class DeliveryService implements OnModuleInit, OnModuleDestroy {
     return updated;
   }
 
+  /**
+   * Nome antigo "Item do cardapio" que sobra depois da migracao: o painel automatico da
+   * tabela (nome e titulo da lista) e o campo do item do pedido. So troca o texto antigo
+   * exato (nome mudado pela empresa fica como esta).
+   */
+  async renameOldMenuLabels(tenantId: string, e: DeliveryEntities) {
+    const OLD = 'Item do cardápio';
+    const dashboards = await this.prisma.dashboardTemplate.findMany({ where: { tenantId, entitySlug: e.menu.slug }, select: { id: true, name: true, widgets: true } });
+    for (const d of dashboards) {
+      const widgets = (d.widgets || {}) as Record<string, Record<string, unknown>>;
+      const stale = Object.values(widgets).some((w) => w?.title === OLD);
+      if (!d.name.startsWith(OLD) && !stale) continue;
+      const renamed = Object.fromEntries(Object.entries(widgets).map(([k, w]) => [k, w?.title === OLD ? { ...w, title: e.menu.name } : w]));
+      await this.prisma.dashboardTemplate.update({
+        where: { id: d.id },
+        data: { name: d.name.startsWith(OLD) ? `${e.menu.name}${d.name.slice(OLD.length)}` : d.name, widgets: renamed as Prisma.InputJsonValue },
+      });
+    }
+    const fields = (e.items.fields as unknown as Array<Record<string, unknown>>) || [];
+    if (fields.some((f) => f.slug === 'item_cardapio' && f.label === OLD)) {
+      e.items = await this.prisma.entity.update({
+        where: { id: e.items.id },
+        data: { fields: fields.map((f) => (f.slug === 'item_cardapio' && f.label === OLD ? { ...f, label: 'Produto do cardápio' } : f)) as unknown as Prisma.InputJsonValue },
+      });
+      invalidateEntityQueryCache(e.items.slug);
+    }
+  }
+
   private optionLabels(entity: Entity, field: string): string[] {
     const f = ((entity.fields as unknown as RawField[]) || []).find((x) => x.slug === field);
     return (f?.options || []).map((x) => (typeof x === 'string' ? x : x.label));
@@ -332,6 +360,7 @@ export class DeliveryService implements OnModuleInit, OnModuleDestroy {
     });
     invalidateEntityQueryCache(e.menu.slug);
     await this.convertMenuRows(tenantId, { ...e, menu, menuStores: created }, user.id);
+    await this.renameOldMenuLabels(tenantId, { ...e, menu });
 
     const next = { ...cfg, tables: { ...cfg.tables, menuStores: created.slug } };
     await this.saveConfig(tenantId, { tables: next.tables });

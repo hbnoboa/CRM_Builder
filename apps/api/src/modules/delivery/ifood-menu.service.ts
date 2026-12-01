@@ -145,6 +145,8 @@ export class IfoodMenuService {
       e.menuStores = await this.delivery.ensureMenuStoresTitle(e.menuStores);
     }
     e.items = await this.delivery.ensureFields(e.items, [ORDER_ITEM_MENU_FIELD], { cardapio: e.menu });
+    // Centrais migradas antes desta troca: o nome antigo "Item do cardapio" que sobrou
+    if (e.menuStores) await this.delivery.renameOldMenuLabels(e.menu.tenantId, e);
   }
 
   /**
