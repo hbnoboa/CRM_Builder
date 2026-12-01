@@ -1,4 +1,7 @@
-import { Body, Controller, ForbiddenException, Get, HttpCode, HttpStatus, Post, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, HttpCode, HttpStatus, Post, Res, UploadedFiles, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FilesInterceptor } from '@nestjs/platform-express';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import type { Response } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiProduces, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
@@ -8,8 +11,8 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { CurrentUser as CurrentUserType } from '../../common/types';
 import { ServiceScope } from '../../common/service-scope/service-scope.decorator';
 import { hasFullTenantAccess } from '../../common/utils/platform-access';
-import { AiProposeDto } from './ai-builder.dto';
-import { AiWorkspaceApplyDto, AiWorkspacePdfPreviewDto, AiWorkspacePreviewDto } from './ai-workspace.dto';
+import { AiWorkspaceApplyDto, AiWorkspacePdfPreviewDto, AiWorkspacePreviewDto, AiWorkspaceProposeDto } from './ai-workspace.dto';
+import { DOC_MAX_FILES, DOCUMENT_UPLOAD } from './document-text';
 import { AiWorkspaceService } from './ai-workspace.service';
 
 /** Quem monta alguma parte do sistema (tabelas, paineis ou PDFs) usa o construtor. */
@@ -48,10 +51,23 @@ export class AiWorkspaceController {
   @HttpCode(HttpStatus.OK)
   @UseGuards(AuthThrottlerGuard)
   @Throttle({ default: { limit: 15, ttl: 60000 } })
-  @ApiOperation({ summary: 'Conversa: devolve o rascunho atualizado (nada muda)' })
-  propose(@Body() dto: AiProposeDto, @CurrentUser() user: CurrentUserType) {
+  @UseInterceptors(FilesInterceptor('files', DOC_MAX_FILES, DOCUMENT_UPLOAD))
+  @ApiOperation({ summary: 'Conversa: devolve o rascunho atualizado (nada muda). JSON, ou multipart: payload (JSON) + files (documentos e imagens)' })
+  async propose(@Body() body: Record<string, unknown>, @UploadedFiles() files: Express.Multer.File[] | undefined, @CurrentUser() user: CurrentUserType) {
     checkBuilder(user);
-    return this.service.propose(dto, user);
+    // Com anexos o pedido vem em multipart (payload em texto); sem anexos, JSON como antes
+    let raw: unknown = body;
+    if (typeof body?.payload === 'string') {
+      try {
+        raw = JSON.parse(body.payload);
+      } catch {
+        throw new BadRequestException('Pedido inválido.');
+      }
+    }
+    const dto = plainToInstance(AiWorkspaceProposeDto, raw);
+    const errors = await validate(dto, { whitelist: true, forbidNonWhitelisted: true });
+    if (errors.length) throw new BadRequestException('Pedido inválido.');
+    return this.service.propose(dto, user, files || []);
   }
 
   @Post('preview')

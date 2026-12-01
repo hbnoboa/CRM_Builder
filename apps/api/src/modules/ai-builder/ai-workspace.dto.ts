@@ -1,6 +1,29 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsBoolean, IsObject, IsOptional, IsString, MaxLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsObject, IsOptional, IsString, MaxLength, ValidateNested } from 'class-validator';
+import { AiProposeDto } from './ai-builder.dto';
+import { DOC_TEXT_LIMIT } from './document-text';
+
+/** Texto de um documento lido antes (a tela manda de novo nas mensagens seguintes). */
+export class AiWorkspaceDocumentDto {
+  @IsString()
+  @MaxLength(120)
+  name: string;
+
+  @IsString()
+  @MaxLength(DOC_TEXT_LIMIT)
+  text: string;
+}
+
+export class AiWorkspaceProposeDto extends AiProposeDto {
+  @ApiPropertyOptional({ type: [AiWorkspaceDocumentDto], description: 'Documentos já lidos nesta conversa' })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(3)
+  @ValidateNested({ each: true })
+  @Type(() => AiWorkspaceDocumentDto)
+  documents?: AiWorkspaceDocumentDto[];
+}
 
 export class AiWorkspacePreviewDto {
   @ApiProperty({ description: 'Rascunho do construtor (o que mudou)' })
