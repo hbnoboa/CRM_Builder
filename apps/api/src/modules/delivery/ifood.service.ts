@@ -44,6 +44,12 @@ const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', curren
 const IFOOD_CANCEL_REASONS: Record<string, string> = {
   order__cant_receive: 'o cliente não vai poder receber',
 };
+/** Motivo que veio como codigo (minusculas, sem espaco, ex.: "order__cant_receive"). */
+const LOOKS_LIKE_CODE = /^[a-z0-9]+(?:_[a-z0-9]+)*__?[a-z0-9_]+$/;
+/** Quem cancelou (CANCEL_ORIGIN do iFood); origem desconhecida nao aparece. */
+const CANCEL_ORIGIN: Record<string, string> = { CONSUMER: 'cliente', CUSTOMER: 'cliente', MERCHANT: 'loja', IFOOD: 'iFood', SCHEDULER: 'sistema', SYSTEM: 'sistema' };
+/** Por quanto tempo o texto do pedido de cancelamento (CAR) espera o cancelamento (CAN). */
+const CAR_TTL_MS = 6 * 60 * 60_000;
 
 /**
  * Conector do iFood (fase 2), aplicativo distribuido: cada empresa autoriza com o
@@ -561,7 +567,25 @@ export class IfoodService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /** Texto do pedido de cancelamento (CAR) de cada pedido, para o CAN que vier sem descricao. */
+  private readonly cancelRequests = new Map<string, { text: string; at: number }>();
+
+  /** So codigos e textos do iFood (sem dado pessoal): mostra os motivos que ainda nao tem traducao. */
+  private logCancel(ev: IfoodEvent) {
+    const m = ev.metadata ?? {};
+    const pick = (k: string) => (m[k] === undefined ? '-' : JSON.stringify(m[k]).slice(0, 120));
+    this.logger.log(`iFood ${ev.code} pedido=${ev.orderId} chaves=[${Object.keys(m).join(',')}] CANCEL_CODE=${pick('CANCEL_CODE')} CANCEL_ORIGIN=${pick('CANCEL_ORIGIN')} CANCEL_REASON=${pick('CANCEL_REASON')} CANCEL_CODE_DESCRIPTION=${pick('CANCEL_CODE_DESCRIPTION')} reason_code=${pick('reason_code')} details=${pick('details')}`);
+  }
+
   private async handle(tenantId: string, auth: IfoodAuth, storeId: string, savedStore: string, ev: IfoodEvent) {
+    if (ev.code === 'CAN' || ev.code === 'CAR') this.logCancel(ev);
+    if (ev.code === 'CAR') {
+      const m = ev.metadata ?? {};
+      const text = [m.details, m.DETAILS, m.description].find((v): v is string => typeof v === 'string' && !!v.trim());
+      const now = Date.now();
+      for (const [k, v] of this.cancelRequests) if (now - v.at > CAR_TTL_MS) this.cancelRequests.delete(k);
+      if (text) this.cancelRequests.set(ev.orderId, { text: text.trim(), at: now });
+    }
     const cfg = await this.delivery.config(tenantId);
     if (!cfg) return;
     const e = await this.delivery.entities(tenantId, cfg);
@@ -595,15 +619,25 @@ export class IfoodService implements OnModuleInit, OnModuleDestroy {
     await this.dataService.updateFromSite(e.orders, existing.id, patch, ACTOR, { notify: false });
   }
 
+  /**
+   * Motivo do cancelamento: a traducao do codigo; codigo sem traducao usa a descricao que o
+   * iFood manda (CANCEL_CODE_DESCRIPTION); senao o texto como veio; sem nada, o texto do
+   * pedido de cancelamento (CAR). Mostra quem cancelou quando o iFood diz.
+   */
   private cancelReason(ev: IfoodEvent): string {
     const m = ev.metadata ?? {};
-    for (const k of ['CANCEL_REASON', 'cancelReason', 'reason', 'REASON', 'description']) {
-      if (typeof m[k] === 'string' && m[k]) {
-        const text = (m[k] as string).trim();
-        return `iFood: ${IFOOD_CANCEL_REASONS[text.toLowerCase()] ?? text}`;
-      }
-    }
-    return 'Cancelado no iFood';
+    const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+    const origin = CANCEL_ORIGIN[String(m.CANCEL_ORIGIN ?? '').toUpperCase()];
+    const prefix = origin ? `iFood (${origin})` : 'iFood';
+    const raw = ['CANCEL_REASON', 'cancelReason', 'reason', 'REASON', 'description'].map((k) => str(m[k])).find(Boolean);
+    const described = str(m.CANCEL_CODE_DESCRIPTION);
+    const requested = this.cancelRequests.get(ev.orderId)?.text;
+    this.cancelRequests.delete(ev.orderId);
+    let text: string | undefined;
+    if (raw && IFOOD_CANCEL_REASONS[raw.toLowerCase()]) text = IFOOD_CANCEL_REASONS[raw.toLowerCase()];
+    else if (raw && LOOKS_LIKE_CODE.test(raw)) text = described ?? requested ?? raw;
+    else text = raw ?? described ?? requested;
+    return text ? `${prefix}: ${text}` : 'Cancelado no iFood';
   }
 
   private label(entity: Entity, field: string, value: unknown): string {
