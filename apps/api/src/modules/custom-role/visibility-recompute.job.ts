@@ -67,6 +67,21 @@ export class VisibilityRecomputeJob {
           return false;
         }
 
+        // Comecando do zero: os outros pedidos iguais ja na fila (ex.: varios cargos mudados
+        // de uma vez) sao cobertos por este, que le as permissoes de agora. Pedido que chegar
+        // depois desta transacao continua na fila.
+        if (job.cursor === '') {
+          await tx.$executeRawUnsafe(
+            `DELETE FROM "visibility_recompute" WHERE id IN (
+               SELECT id FROM "visibility_recompute"
+                WHERE "tenantId" = $1 AND "entitySlug" = $2 AND cursor = '' AND id <> $3::bigint
+                FOR UPDATE SKIP LOCKED)`,
+            job.tenantId,
+            job.entitySlug,
+            job.id,
+          );
+        }
+
         const res = await tx.$queryRawUnsafe<Array<{ last_id: string; n: number }>>(
           `SELECT last_id, n FROM recompute_visibility_batch($1, $2, $3, $4::int)`,
           job.tenantId,

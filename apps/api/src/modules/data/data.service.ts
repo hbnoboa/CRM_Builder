@@ -30,6 +30,7 @@ import { AuditService } from '../audit/audit.service';
 import { formatRecordData } from '../../common/utils/format-record';
 import { TenantPlanService } from '../../common/services/tenant-plan.service';
 import { hiddenFieldSlugs, omitFields, readOnlyFieldSlugs } from '../../common/utils/field-permissions';
+import { titleText } from '../../common/utils/title-text';
 
 interface CreateDataDto {
   // Gerado pelo app offline: reenviar o mesmo POST nao duplica o registro.
@@ -378,7 +379,7 @@ export class DataService {
 
     // Enviar notificacao para o tenant
     const titleField = settings?.titleField || 'nome';
-    const recordName = String((dataWithComputedFields as Record<string, unknown>)[titleField] || record.id);
+    const recordName = titleText((dataWithComputedFields as Record<string, unknown>)[titleField]) || record.id;
 
     this.notificationService.notifyRecordCreated(
       targetTenantId,
@@ -1419,7 +1420,7 @@ export class DataService {
     const titleField = settings?.titleField || 'nome';
     if (options.notify !== false) {
       this.notificationService.notifyRecordCreated(
-        tenantId, entity.name, String(withComputed[titleField] || record.id), actorName, entity.slug,
+        tenantId, entity.name, titleText(withComputed[titleField]) || record.id, actorName, entity.slug,
         withComputed as Record<string, unknown>, { actorId: undefined as unknown as string, creatorId: undefined as unknown as string },
       ).catch((err) => this.logger.error('Failed to send notification', err));
     }
@@ -1469,7 +1470,7 @@ export class DataService {
     const titleField = settings?.titleField || 'nome';
     if (options.notify !== false) {
       this.notificationService.notifyRecordUpdated(
-        tenantId, entity.name, String(merged[titleField] || recordId), actorName, entity.slug, merged,
+        tenantId, entity.name, titleText(merged[titleField]) || recordId, actorName, entity.slug, merged,
         { actorId: undefined as unknown as string, creatorId: current.createdById },
       ).catch((err) => this.logger.error('Failed to send notification', err));
     }
@@ -1502,7 +1503,7 @@ export class DataService {
     const titleField = (entity.settings as EntitySettings)?.titleField || 'nome';
     if (options.notify !== false) {
       this.notificationService.notifyRecordDeleted(
-        tenantId, entity.name, String(recordData[titleField] || recordId), actorName, entity.slug, recordData,
+        tenantId, entity.name, titleText(recordData[titleField]) || recordId, actorName, entity.slug, recordData,
         { actorId: undefined as unknown as string, creatorId: record.createdById ?? null },
       ).catch((err) => this.logger.error('Failed to send notification', err));
     }
@@ -1661,7 +1662,7 @@ export class DataService {
 
     // Enviar notificacao para o tenant
     const titleField = settings?.titleField || 'nome';
-    const recordName = String((mergedData as Record<string, unknown>)[titleField] || activeRecord.id);
+    const recordName = titleText((mergedData as Record<string, unknown>)[titleField]) || activeRecord.id;
 
     this.notificationService.notifyRecordUpdated(
       effectiveTenantId,
@@ -1879,7 +1880,7 @@ export class DataService {
     const settings = entity.settings as EntitySettings;
     const titleField = settings?.titleField || 'nome';
     const recordData = targetRecord.data as Record<string, unknown>;
-    const recordName = String(recordData[titleField] || targetRecord.id);
+    const recordName = titleText(recordData[titleField]) || targetRecord.id;
 
     if (isArchivedDeletion) {
       await this.prisma.archivedEntityData.delete({ where: { id } });

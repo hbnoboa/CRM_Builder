@@ -80,7 +80,8 @@ export function NewRecordAlert({ entitySlug, titleField, label }: { entitySlug: 
       }
       setFresh((n) => n + 1);
       if (!muted && audio.current?.state === 'running') chime(audio.current);
-      const title = titleField ? String(record?.data?.[titleField] ?? '') : '';
+      const rawTitle = titleField ? record?.data?.[titleField] : undefined;
+      const title = rawTitle && typeof rawTitle === 'object' ? String((rawTitle as { label?: unknown }).label ?? '') : String(rawTitle ?? '');
       toast.info(`${label ?? 'Registro'} novo${title ? `: ${title}` : ''}`, {
         duration: 15000,
         action: { label: 'Abrir', onClick: () => router.push(`/data/${entitySlug}/${d.recordId}`) },

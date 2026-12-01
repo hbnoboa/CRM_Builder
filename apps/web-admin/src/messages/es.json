@@ -2863,5 +2863,10 @@
     "sending": "{n, plural, one {Enviando 1 cambio guardado en el dispositivo...} other {Enviando # cambios guardados en el dispositivo...}}",
     "rejected": "{name}: el servidor rechazó el cambio ({error}).",
     "discard": "Descartar"
+  },
+  "notFoundPage": {
+    "title": "Página no encontrada",
+    "description": "La dirección no existe o cambió. Use el menú o vuelva al inicio.",
+    "backHome": "Volver al inicio"
   }
 }

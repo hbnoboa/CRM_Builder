@@ -22,6 +22,7 @@ import { CustomRoleService } from '../custom-role/custom-role.service';
 import { hiddenFieldSlugs, omitFields } from '../../common/utils/field-permissions';
 import { formatFieldValue as sharedFormatFieldValue } from '@crm-builder/shared';
 import { QueryPdfGenerationDto, PreviewPdfDto, SimulationConfigDto } from './dto';
+import { titleText } from '../../common/utils/title-text';
 import {
   PdfTemplateContent,
   PdfElement,
@@ -208,8 +209,8 @@ export class PdfGeneratorService {
       fileName = this.resolveFileNamePattern(fileNamePattern, finalData, template, 1) + '.pdf';
     } else {
       const titleField = (template.sourceEntity?.settings as Record<string, string>)?.titleField;
-      fileName = titleField && finalData[titleField]
-        ? `${String(finalData[titleField]).replace(/[^a-zA-Z0-9_\-]/g, '_')}.pdf`
+      fileName = titleField && titleText(finalData[titleField])
+        ? `${titleText(finalData[titleField]).replace(/[^a-zA-Z0-9_\-]/g, '_')}.pdf`
         : `${template.slug}-${recordId.substring(0, 8)}.pdf`;
     }
 

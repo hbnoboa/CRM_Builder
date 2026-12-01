@@ -2870,5 +2870,10 @@
     "sending": "{n, plural, one {Enviando 1 alteração salva no aparelho...} other {Enviando # alterações salvas no aparelho...}}",
     "rejected": "{name}: o servidor recusou a alteração ({error}).",
     "discard": "Descartar"
+  },
+  "notFoundPage": {
+    "title": "Página não encontrada",
+    "description": "O endereço não existe ou mudou. Use o menu ao lado ou volte ao início.",
+    "backHome": "Voltar ao início"
   }
 }
