@@ -71,7 +71,8 @@ export interface NormalizedProposal {
 }
 
 export const MAX_TABLES = 8;
-export const MAX_FIELDS = 40;
+/** Campos por tabela (uma ficha de vistoria passa de 100: item Sim/Nao + avaliacao + fotos). */
+export const MAX_FIELDS = 200;
 export const RESERVED = new Set(['id', 'createdat', 'updatedat', 'deletedat', 'tenantid']);
 export const FULL_WIDTH: ReadonlySet<string> = new Set(['textarea', 'section-title', 'signature', 'map', 'sub-entity']);
 export const CHOICE: ReadonlySet<string> = new Set(['select', 'multiselect']);
@@ -167,7 +168,9 @@ export function normalizeProposal(raw: unknown, existing: ExistingTable[]): Norm
   const cleanTables: AiTableProposal[] = [];
   const built = tables.map(({ t, key, name }) => {
     const fieldKeys = new Set<string>();
-    const rawFields = (Array.isArray(t.fields) ? t.fields : []).slice(0, MAX_FIELDS) as Partial<AiFieldProposal>[];
+    const allFields = Array.isArray(t.fields) ? t.fields : [];
+    if (allFields.length > MAX_FIELDS) warnings.push(`"${name}" veio com ${allFields.length} campos; ficaram os ${MAX_FIELDS} primeiros. Divida em duas tabelas ou peça para juntar campos.`);
+    const rawFields = allFields.slice(0, MAX_FIELDS) as Partial<AiFieldProposal>[];
     const cleanFields: AiFieldProposal[] = [];
     const fieldKeyMap = new Map<string, string>();
     const refs: PendingRef[] = [];

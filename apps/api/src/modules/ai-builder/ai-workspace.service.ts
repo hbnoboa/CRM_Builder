@@ -1,4 +1,5 @@
-import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import { BadRequestException, ForbiddenException, HttpException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CurrentUser } from '../../common/types';
 import { getEffectiveTenantId } from '../../common/utils/tenant.util';
@@ -11,7 +12,6 @@ import { PdfGeneratorService } from '../pdf/pdf-generator.service';
 import type { PdfTemplateContent } from '../pdf/interfaces/pdf-element.interface';
 import { AuditService } from '../audit/audit.service';
 import { AiBuilderService } from './ai-builder.service';
-import { AiProposeDto } from './ai-builder.dto';
 import { AiWorkspaceApplyDto, AiWorkspacePdfPreviewDto } from './ai-workspace.dto';
 import { creationOrder, slugify, uniqueKey } from './ai-proposal-normalizer';
 import { normalizeDashboard, type KeptWidget } from './dashboard-proposal';
@@ -24,6 +24,8 @@ import type { CreateAutomationDto } from '../entity-automation/dto/create-automa
 import { CustomRoleService } from '../custom-role/custom-role.service';
 import type { CreateCustomRoleDto } from '../custom-role/dto/custom-role.dto';
 import { AI_WORKSPACE_JSON_SCHEMA, AI_WORKSPACE_SYSTEM_PROMPT } from './workspace-prompt';
+import { DOC_MAX_FILES, documentsContext, readAttachments } from './document-text';
+import type { AiWorkspaceProposeDto } from './ai-workspace.dto';
 import {
   dashboardToDraft, entityToDraft, normalizeWorkspace, pdfToDraft,
   type BaseDashboard, type BaseEntity, type ChangeKind, type ChangeModule, type NormalizedWorkspace, type RawField,
@@ -237,8 +239,50 @@ export class AiWorkspaceService {
     }));
   }
 
-  async propose(dto: AiProposeDto, user: CurrentUser) {
+  /** Pedidos ao assistente rodando em segundo plano (documento grande passa de 60 s no nginx). */
+  private readonly jobs = new Map<string, { userId: string; tenantId: string; at: number; done: boolean; result?: unknown; error?: { status: number; message: string } }>();
+
+  /**
+   * Comeca a proposta em segundo plano e devolve o numero para acompanhar. O anexo e lido
+   * antes (arquivo que nao da para ler responde na hora).
+   */
+  async startPropose(dto: AiWorkspaceProposeDto, user: CurrentUser, files: Express.Multer.File[] = []) {
     const tenantId = getEffectiveTenantId(user);
+    const attached = await readAttachments(files);
+    const now = Date.now();
+    for (const [k, j] of this.jobs) if (now - j.at > 15 * 60_000) this.jobs.delete(k);
+    const id = randomUUID();
+    const job: { userId: string; tenantId: string; at: number; done: boolean; result?: unknown; error?: { status: number; message: string } } = { userId: user.id, tenantId, at: now, done: false };
+    this.jobs.set(id, job);
+    this.propose(dto, user, [], attached)
+      .then((result) => { job.result = result; })
+      .catch((err) => {
+        job.error = err instanceof HttpException
+          ? { status: err.getStatus(), message: String((err.getResponse() as { message?: unknown })?.message ?? err.message) }
+          : { status: 500, message: 'O assistente não conseguiu responder. Tente de novo.' };
+        if (!(err instanceof HttpException)) this.logger.error(`construtor em segundo plano: ${(err as Error).message}`);
+      })
+      .finally(() => { job.done = true; });
+    return { jobId: id };
+  }
+
+  /** Andamento de uma proposta em segundo plano (so de quem pediu). */
+  proposeResult(id: string, user: CurrentUser) {
+    const job = this.jobs.get(id);
+    if (!job || job.userId !== user.id || job.tenantId !== getEffectiveTenantId(user)) throw new NotFoundException('Pedido não encontrado. Envie de novo.');
+    if (!job.done) return { done: false };
+    this.jobs.delete(id);
+    if (job.error) throw new HttpException(job.error.message, job.error.status);
+    return { done: true, result: job.result };
+  }
+
+  async propose(dto: AiWorkspaceProposeDto, user: CurrentUser, files: Express.Multer.File[] = [], preread?: Awaited<ReturnType<typeof readAttachments>>) {
+    const tenantId = getEffectiveTenantId(user);
+    // Documentos: os desta mensagem viram texto; os de antes a tela manda de volta (o arquivo nao fica)
+    const attached = preread ?? await readAttachments(files);
+    const byName = new Map((dto.documents ?? []).map((d) => [d.name, { name: d.name, text: d.text }]));
+    for (const d of attached.documents) byName.set(d.name, d);
+    const documents = [...byName.values()].slice(-DOC_MAX_FILES);
     const { base, kept } = await this.loadBase(user);
     const raw = this.parseDraft(dto.currentProposal);
     const current = raw ? normalizeWorkspace(raw, base, kept).draft : null;
@@ -264,11 +308,13 @@ export class AiWorkspaceService {
       '',
       'AUTOMAÇÕES QUE JÁ EXISTEM (no formato do rascunho; "person" é o código de alguém da equipe):',
       base.automations.length ? JSON.stringify(base.automations.map(automationToDraft)) : '(nenhuma)',
+      ...documentsContext(documents),
     ];
-    const output = await this.ai.ask('workspace', tenantId, AI_WORKSPACE_SYSTEM_PROMPT, AI_WORKSPACE_JSON_SCHEMA, context, dto, current, base.schema);
+    const output = await this.ai.ask('workspace', tenantId, AI_WORKSPACE_SYSTEM_PROMPT, AI_WORKSPACE_JSON_SCHEMA, context, dto, current, base.schema, undefined, attached.images);
     // O rascunho guarda o que ja estava nele: o que a IA esqueceu de repetir continua
     const merged = mergeForgotten(output, current);
-    return this.present(normalizeWorkspace(merged, base, kept), user);
+    const shown = await this.present(normalizeWorkspace(merged, base, kept), user);
+    return { ...shown, warnings: [...attached.warnings, ...shown.warnings], documents };
   }
 
   /** Rascunho mexido a mao: confere e desenha de novo (sem IA, sem custo). */

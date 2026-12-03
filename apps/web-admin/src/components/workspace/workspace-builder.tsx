@@ -61,7 +61,7 @@ export function WorkspaceBuilder() {
   const { hasModulePermission } = usePermissions();
   const locale = useLocale();
   const { data: state, isLoading, refetch } = useWorkspaceState();
-  const chat = useAiConversation<WorkspaceResult>('/ai-builder/workspace/propose');
+  const chat = useAiConversation<WorkspaceResult>('/ai-builder/workspace/propose', undefined, { documents: true, fileField: 'files', background: true });
   const { result, replaceResult } = chat;
   const applyDraft = useWorkspaceApply();
   const [tab, setTab] = useState<Tab>('tables');
@@ -510,6 +510,8 @@ export function WorkspaceBuilder() {
               pending={chat.pending}
               hasResult={!!result}
               onSend={chat.send}
+              allowDocuments
+              privacyNote="A IA vê os nomes das tabelas e campos e os documentos que você anexar, nunca os seus registros."
               subtitle="Tabelas, painéis e PDFs juntos: crie, mude ou exclua. Nada muda até você aplicar."
               examples={EXAMPLES}
               placeholder="Ex.: quero controlar as vistorias, com fotos e um laudo em PDF"
