@@ -493,7 +493,14 @@ export class NotificationService {
   emitDataChanged(tenantId: string, payload: { operation: string; entitySlug: string; userId?: string; [key: string]: unknown }) {
     // Numeros do painel guardados em cache para esta tabela deixam de valer
     bumpStatsVersion(tenantId, payload.entitySlug);
-    // Se o payload tem userId, excluir esse usuário do broadcast para evitar loops infinitos
+    // Com originSocketId (registros): so a aba do site que fez a mudanca fica de fora (evita
+    // o loop do kanban); o mesmo usuario no app ou em outra aba recebe. null = veio de fora
+    // do site (app): todos recebem. Sem o campo: exclui o usuario, como antes.
+    if ('originSocketId' in payload) {
+      const { originSocketId, ...rest } = payload;
+      this.gateway.emitDataChanged(tenantId, rest, undefined, (originSocketId as string | null) ?? undefined);
+      return;
+    }
     const excludeUserId = payload.userId as string | undefined;
     this.gateway.emitDataChanged(tenantId, payload, excludeUserId);
   }

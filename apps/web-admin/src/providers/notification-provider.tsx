@@ -14,7 +14,7 @@ import { useAuthStore } from '@/stores/auth-store';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useNotificationPrefs } from '@/components/notifications/notification-prefs-api';
-import { api } from '@/lib/api';
+import { api, setRealtimeSocketId } from '@/lib/api';
 
 interface StoredNotification {
   id: string;
@@ -187,10 +187,12 @@ export function NotificationProvider({ children }: NotificationProviderProps) {
 
       newSocket.on('connect', () => {
         console.log('🔌 Conectado ao WebSocket');
+        setRealtimeSocketId(newSocket?.id);
         setIsConnected(true);
       });
 
       newSocket.on('disconnect', () => {
+        setRealtimeSocketId(undefined);
         if (!cancelled) {
           console.log('❌ Desconectado do WebSocket');
           setIsConnected(false);

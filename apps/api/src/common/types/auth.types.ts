@@ -36,6 +36,8 @@ export interface CurrentUser {
   apiKey?: { id: string; name: string };
   // Sessao (aparelho) do token; ausente em tokens antigos e em chaves de API.
   sessionId?: string;
+  // Aba do site que fez o pedido (header X-Socket-Id): o aviso em tempo real nao volta so para ela.
+  originSocketId?: string;
 }
 
 /**

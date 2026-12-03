@@ -2,6 +2,11 @@ import axios from 'axios';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api/v1';
 
+// Aba conectada ao tempo real: vai no X-Socket-Id para o aviso de "dado mudou" nao voltar
+// so para ela (as outras abas e o app do mesmo usuario recebem).
+let realtimeSocketId: string | undefined;
+export const setRealtimeSocketId = (id: string | undefined) => { realtimeSocketId = id; };
+
 export const api = axios.create({
   baseURL: API_URL,
   headers: {
@@ -34,6 +39,7 @@ api.interceptors.request.use(
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
+    if (realtimeSocketId) config.headers['X-Socket-Id'] = realtimeSocketId;
 
     // Modelo B: tenant ativo vai como X-Tenant-Id (persistido -> sobrevive ao F5).
     // O backend resolve tenant+role via Membership a partir deste header.
