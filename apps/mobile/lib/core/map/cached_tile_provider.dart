@@ -6,7 +6,9 @@ import 'package:flutter_map/flutter_map.dart';
 
 /// Custom cache manager for map tiles with longer cache duration
 class MapTileCacheManager {
-  static const key = 'mapTileCache';
+  // Chave nova: a antiga guardou o "Access blocked" do OpenStreetMap (downloads sem
+  // User-Agent eram bloqueados) e ia mostrar isso por 30 dias.
+  static const key = 'mapTileCacheV2';
 
   static CacheManager instance = CacheManager(
     Config(
@@ -41,6 +43,9 @@ class CachedTileProvider extends TileProvider {
     return CachedNetworkImageProvider(
       url,
       cacheManager: MapTileCacheManager.instance,
+      // O OpenStreetMap bloqueia download sem identificacao do app (politica de uso):
+      // manda o User-Agent que o TileLayer monta com o userAgentPackageName
+      headers: Map<String, String>.from(headers),
     );
   }
 }
@@ -50,10 +55,12 @@ class CachedNetworkImageProvider extends ImageProvider<CachedNetworkImageProvide
   const CachedNetworkImageProvider(
     this.url, {
     required this.cacheManager,
+    this.headers = const {},
   });
 
   final String url;
   final CacheManager cacheManager;
+  final Map<String, String> headers;
 
   @override
   Future<CachedNetworkImageProvider> obtainKey(ImageConfiguration configuration) {
@@ -81,7 +88,7 @@ class CachedNetworkImageProvider extends ImageProvider<CachedNetworkImageProvide
   ) async {
     try {
       // Try to get from cache first
-      final file = await cacheManager.getSingleFile(url);
+      final file = await cacheManager.getSingleFile(url, headers: headers);
       final bytes = await file.readAsBytes();
       final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
       return decode(buffer);
