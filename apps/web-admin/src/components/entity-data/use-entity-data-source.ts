@@ -99,6 +99,8 @@ export function useEntityDataSource(
       const params: Record<string, string> = {
         all: 'true',
         includeChildren: 'true',
+        // Em andamento vem junto: a lista mostra; graficos e numeros tiram (entity-data-context)
+        includeDrafts: 'true',
         sortBy: 'createdAt',
         sortOrder: 'desc',
       };

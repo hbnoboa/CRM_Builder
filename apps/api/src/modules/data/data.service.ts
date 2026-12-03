@@ -59,6 +59,8 @@ export interface QueryDataDto {
   recordIds?: string; // JSON stringified array de IDs: '["id1","id2"]'
   // Dashboard mode: fetch all records (up to DASHBOARD_MAX_LIMIT)
   all?: string; // 'true' para buscar todos os registros de uma vez
+  /** 'true': inclui os em andamento mesmo com all (o painel separa lista de graficos no navegador) */
+  includeDrafts?: string;
   // Dashboard filters — JSON stringified array of { fieldSlug, operator, value } with cross-entity prefixes
   dashboardFilters?: string;
   // Periodo do painel (data de criacao), junto dos filtros do painel
@@ -483,7 +485,7 @@ export class DataService {
       hasChildrenIn,
       dashboardFilters: dashboardFilterOptions,
       // Lista mostra os em andamento (com etiqueta); painel que puxa tudo para contar, nao
-      includeDrafts: !isDashboardAll,
+      includeDrafts: query.includeDrafts === 'true' || !isDashboardAll,
     });
 
     // =========================================================================

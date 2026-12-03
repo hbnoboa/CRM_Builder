@@ -23,9 +23,13 @@ export interface EntityDataContextValue {
   // Data
   entitySlug: string;
   entity: EntityMeta | null;
+  /** Sem os em andamento (graficos, numeros, filtros do painel). */
   allRecords: DataRecord[];
   filteredRecords: DataRecord[];
   sortedRecords: DataRecord[];
+  /** Com os em andamento (tabela e quadro mostram, com a etiqueta). */
+  listAllRecords: DataRecord[];
+  listRecords: DataRecord[];
   comparisonRecords: DataRecord[] | null;
   isLoading: boolean;
   error: string | null;
@@ -190,8 +194,10 @@ export function EntityDataProvider({
   initialFilters,
 }: EntityDataProviderProps) {
   const [serverDashFilters, setServerDashFilters] = React.useState<string | undefined>();
-  const { records: allRecords, isLoading, error, totalServerRecords, isFullDataset, serverMode, refresh } =
+  const { records: listAllRecords, isLoading, error, totalServerRecords, isFullDataset, serverMode, refresh } =
     useEntityDataSource(entitySlug, serverDashFilters, disableWebSocketUpdates);
+  // Em andamento (ficha sendo preenchida): na lista sim; nos graficos e numeros, nao
+  const allRecords = useMemo(() => listAllRecords.filter((r) => r.data?._draft !== true), [listAllRecords]);
 
   const { data: rawEntity } = useEntityBySlug(entitySlug);
 
@@ -215,6 +221,11 @@ export function EntityDataProvider({
   const sortedRecords = useMemo(
     () => sortRecords(filteredRecords, filters.sortBy, filters.sortOrder, entity?.fields),
     [filteredRecords, filters.sortBy, filters.sortOrder, entity?.fields],
+  );
+
+  const listRecords = useMemo(
+    () => sortRecords(applyAllFilters(listAllRecords, filters, entity), filters.sortBy, filters.sortOrder, entity?.fields),
+    [listAllRecords, filters, entity],
   );
 
   // Comparison records
@@ -319,6 +330,8 @@ export function EntityDataProvider({
       allRecords,
       filteredRecords,
       sortedRecords,
+      listAllRecords,
+      listRecords,
       comparisonRecords,
       isLoading,
       error,
@@ -344,7 +357,7 @@ export function EntityDataProvider({
       refresh,
     }),
     [
-      entitySlug, entity, allRecords, filteredRecords, sortedRecords,
+      entitySlug, entity, allRecords, filteredRecords, sortedRecords, listAllRecords, listRecords,
       comparisonRecords, isLoading, error, totalServerRecords, isFullDataset, serverMode,
       filters, addFieldFilter, removeFieldFilter, updateFieldFilter,
       toggleCrossFilter, removeCrossFilter, setSearchTerm, setSortConfig,

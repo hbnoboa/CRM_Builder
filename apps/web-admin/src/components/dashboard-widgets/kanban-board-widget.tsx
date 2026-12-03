@@ -227,8 +227,8 @@ function KanbanBoardContent({ entitySlug, title, config, entityFields }: KanbanB
     enabled: serverMode,
   });
   const data = useMemo(
-    () => (serverMode ? (serverCards.data?.data ?? []).map(toDataRecord) : ctx.sortedRecords),
-    [serverMode, serverCards.data, ctx.sortedRecords],
+    () => (serverMode ? (serverCards.data?.data ?? []).map(toDataRecord) : ctx.listRecords),
+    [serverMode, serverCards.data, ctx.listRecords],
   );
   const isLoading = serverMode ? serverCards.isLoading : ctx.isLoading;
   const [layouts, setLayouts] = useState<{ lg: any[]; md?: any[]; sm?: any[] }>({ lg: [] });

@@ -345,8 +345,9 @@ function DataTableWidgetInner({ entitySlug, config, title, ctx }: DataTableWidge
 
   const {
     entity,
-    allRecords,
-    sortedRecords,
+    // A tabela mostra tambem os em andamento (com a etiqueta)
+    listAllRecords: allRecords,
+    listRecords: sortedRecords,
     filters,
     setSearchTerm,
     setSortConfig,
