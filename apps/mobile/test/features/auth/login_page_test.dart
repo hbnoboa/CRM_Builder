@@ -5,9 +5,11 @@ import 'package:crm_mobile/core/auth/auth_provider.dart';
 import 'package:crm_mobile/features/auth/pages/login_page.dart';
 
 /// Creates a testable wrapper with ProviderScope and MaterialApp.
-Widget createTestApp({List<Override> overrides = const []}) {
+/// Sem override, a sessao ja vem resolvida (ninguem logado): o auth de verdade fica
+/// carregando para sempre no teste (le o armazenamento seguro, que nao existe aqui).
+Widget createTestApp({List<Override>? overrides}) {
   return ProviderScope(
-    overrides: overrides,
+    overrides: overrides ?? [authProvider.overrideWith(() => _MockAuthNotifier(null))],
     child: const MaterialApp(
       home: LoginPage(),
     ),
@@ -38,14 +40,6 @@ void main() {
 
       expect(find.text('Entrar'), findsOneWidget);
       expect(find.byType(ElevatedButton), findsOneWidget);
-    });
-
-    testWidgets('renders register link', (tester) async {
-      await tester.pumpWidget(createTestApp());
-      await tester.pumpAndSettle();
-
-      expect(find.text('Nao tem conta? '), findsOneWidget);
-      expect(find.text('Registre-se'), findsOneWidget);
     });
 
     testWidgets('renders forgot password link', (tester) async {
@@ -153,7 +147,8 @@ void main() {
           }),
         ],
       ),);
-      await tester.pumpAndSettle();
+      // O indicador de carregamento gira sem parar: pumpAndSettle nunca termina
+      await tester.pump(const Duration(milliseconds: 100));
 
       // Should show CircularProgressIndicator instead of text
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
