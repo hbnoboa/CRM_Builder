@@ -691,7 +691,15 @@
     "selectRecord": "Select record",
     "cardTitleFallback": "Record",
     "waitingUploads": "Preparing photos...",
-    "savedOnDevice": "No internet: saved on this device. It will upload when the connection returns."
+    "savedOnDevice": "No internet: saved on this device. It will upload when the connection returns.",
+    "finish": "Finish",
+    "inProgress": "In progress",
+    "autosaveSaving": "Saving…",
+    "autosaveSaved": "Saved automatically at {time} (in progress until finished)",
+    "autosaveLocal": "Kept on this device at {time}; it goes to the server when the connection is back",
+    "draftFound": "There is an unfinished draft from {time}.",
+    "draftContinue": "Continue where I left off",
+    "draftDiscard": "Discard"
   },
   "rolesPage": {
     "title": "Roles",

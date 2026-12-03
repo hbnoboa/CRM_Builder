@@ -31,6 +31,7 @@ import { formatRecordData } from '../../common/utils/format-record';
 import { TenantPlanService } from '../../common/services/tenant-plan.service';
 import { hiddenFieldSlugs, omitFields, readOnlyFieldSlugs } from '../../common/utils/field-permissions';
 import { titleText } from '../../common/utils/title-text';
+import { isDraftData } from '../../common/services/entity-data-query.service';
 
 interface CreateDataDto {
   // Gerado pelo app offline: reenviar o mesmo POST nao duplica o registro.
@@ -350,8 +351,12 @@ export class DataService {
       settings,
     );
 
+    // Em andamento (formulario salvo aos poucos): nao cobra obrigatorio e nao avisa ninguem
+    // ate concluir (ver update)
+    const draft = isDraftData(dataWithComputedFields);
+
     // Validar dados (apos aplicar Custom API e campos calculados)
-    const errors = this.entityService.validateData(fields, dataWithComputedFields);
+    const errors = this.entityService.validateData(fields, dataWithComputedFields, { draft });
     if (errors.length > 0) {
       throw new BadRequestException(errors);
     }
@@ -381,15 +386,17 @@ export class DataService {
     const titleField = settings?.titleField || 'nome';
     const recordName = titleText((dataWithComputedFields as Record<string, unknown>)[titleField]) || record.id;
 
-    this.notificationService.notifyRecordCreated(
-      targetTenantId,
-      entity.name,
-      recordName,
-      currentUser.name,
-      entitySlug,
-      dataWithComputedFields as Record<string, unknown>,
-      { actorId: currentUser.id, creatorId: currentUser.id },
-    ).catch((err) => this.logger.error('Failed to send notification', err));
+    if (!draft) {
+      this.notificationService.notifyRecordCreated(
+        targetTenantId,
+        entity.name,
+        recordName,
+        currentUser.name,
+        entitySlug,
+        dataWithComputedFields as Record<string, unknown>,
+        { actorId: currentUser.id, creatorId: currentUser.id },
+      ).catch((err) => this.logger.error('Failed to send notification', err));
+    }
 
     this.auditService.log(currentUser, {
       action: 'create', resource: 'entity_data', resourceId: record.id,
@@ -406,18 +413,20 @@ export class DataService {
       userId: currentUser.id,
     });
 
-    // Disparar webhooks e action chains
-    this.triggerAutomations(
-      'created',
-      targetTenantId,
-      { id: entity.id, slug: entitySlug, name: entity.name },
-      { id: record.id, ...dataWithComputedFields },
-      currentUser,
-    );
+    // Disparar webhooks e action chains (em andamento: so quando concluir)
+    if (!draft) {
+      this.triggerAutomations(
+        'created',
+        targetTenantId,
+        { id: entity.id, slug: entitySlug, name: entity.name },
+        { id: record.id, ...dataWithComputedFields },
+        currentUser,
+      );
 
-    this.emitListeners(this.createListeners, {
-      tenantId: targetTenantId, entity: entity as Entity, recordId: record.id, current: dataWithComputedFields as Record<string, unknown>, user: currentUser,
-    });
+      this.emitListeners(this.createListeners, {
+        tenantId: targetTenantId, entity: entity as Entity, recordId: record.id, current: dataWithComputedFields as Record<string, unknown>, user: currentUser,
+      });
+    }
 
     return { ...record, data: omitFields(record.data, hiddenFieldSlugs(fieldPerms)) };
   }
@@ -473,6 +482,8 @@ export class DataService {
       recordIds: parsedRecordIds,
       hasChildrenIn,
       dashboardFilters: dashboardFilterOptions,
+      // Lista mostra os em andamento (com etiqueta); painel que puxa tudo para contar, nao
+      includeDrafts: !isDashboardAll,
     });
 
     // =========================================================================
@@ -1611,8 +1622,15 @@ export class DataService {
       settings,
     );
 
+    // Em andamento: continua sem cobrar obrigatorio; ao concluir (sem _draft) cobra tudo e
+    // conta como registro novo (avisos e automacoes de criacao)
+    const wasDraft = isDraftData(previousData);
+    const stillDraft = isDraftData(dataWithComputedFields);
+    const finishing = wasDraft && !stillDraft;
+    if (finishing) delete (dataWithComputedFields as Record<string, unknown>)._draft;
+
     // Validar dados (apos aplicar Custom API e campos calculados)
-    const errors = this.entityService.validateData(fields, dataWithComputedFields);
+    const errors = this.entityService.validateData(fields, dataWithComputedFields, { draft: stillDraft });
     if (errors.length > 0) {
       throw new BadRequestException(errors);
     }
@@ -1625,6 +1643,7 @@ export class DataService {
       ...(activeRecord.data as Record<string, unknown>),
       ...dataWithComputedFields,
     };
+    if (finishing) delete (mergedData as Record<string, unknown>)._draft;
 
     let updatedRecord;
     if (isArchivedRecord) {
@@ -1664,26 +1683,37 @@ export class DataService {
     const titleField = settings?.titleField || 'nome';
     const recordName = titleText((mergedData as Record<string, unknown>)[titleField]) || activeRecord.id;
 
-    this.notificationService.notifyRecordUpdated(
-      effectiveTenantId,
-      entity.name,
-      recordName,
-      currentUser.name,
-      entitySlug,
-      mergedData as Record<string, unknown>,
-      { actorId: currentUser.id, creatorId: activeRecord.createdById },
-    ).catch((err) => this.logger.error('Failed to send notification', err));
+    if (finishing) {
+      this.notificationService.notifyRecordCreated(
+        effectiveTenantId, entity.name, recordName, currentUser.name, entitySlug, mergedData as Record<string, unknown>,
+        { actorId: currentUser.id, creatorId: activeRecord.createdById ?? currentUser.id },
+      ).catch((err) => this.logger.error('Failed to send notification', err));
+    } else if (!stillDraft) {
+      this.notificationService.notifyRecordUpdated(
+        effectiveTenantId,
+        entity.name,
+        recordName,
+        currentUser.name,
+        entitySlug,
+        mergedData as Record<string, unknown>,
+        { actorId: currentUser.id, creatorId: activeRecord.createdById },
+      ).catch((err) => this.logger.error('Failed to send notification', err));
+    }
 
-    this.auditService.log(currentUser, {
-      action: 'update', resource: 'entity_data', resourceId: id,
-      oldData: activeRecord.data as Record<string, unknown>,
-      newData: mergedData as Record<string, unknown>,
-      metadata: { entitySlug, entityId: entity.id },
-    }).catch(() => {});
+    // Salvamento automatico de quem esta preenchendo nao enche o historico: fica a criacao e a conclusao
+    if (!stillDraft) {
+      this.auditService.log(currentUser, {
+        action: 'update', resource: 'entity_data', resourceId: id,
+        oldData: activeRecord.data as Record<string, unknown>,
+        newData: mergedData as Record<string, unknown>,
+        metadata: { entitySlug, entityId: entity.id, ...(finishing ? { finished: true } : {}) },
+      }).catch(() => {});
+    }
 
-    // Real-time: so o id (ver create).
+    // Real-time: so o id (ver create). Concluir o que estava em andamento conta como criar
+    // (o som de registro novo do painel toca agora, nao no primeiro salvamento automatico)
     this.notificationService.emitDataChanged(effectiveTenantId, {
-      operation: 'updated',
+      operation: finishing ? 'created' : 'updated',
       entitySlug,
       recordId: updatedRecord.id,
       userId: currentUser.id,
@@ -1702,16 +1732,22 @@ export class DataService {
       }
     }
 
-    this.emitListeners(this.updateListeners, { tenantId: effectiveTenantId, entity, recordId: updatedRecord.id, previous: previousData, current: mergedData as Record<string, unknown>, user: currentUser });
+    if (finishing) {
+      // Concluiu o que estava em andamento: e agora que o registro "nasce"
+      this.emitListeners(this.createListeners, { tenantId: effectiveTenantId, entity, recordId: updatedRecord.id, current: mergedData as Record<string, unknown>, user: currentUser });
+      this.triggerAutomations('created', effectiveTenantId, { id: entity.id, slug: entitySlug, name: entity.name }, { id: updatedRecord.id, ...mergedData }, currentUser);
+    } else if (!stillDraft) {
+      this.emitListeners(this.updateListeners, { tenantId: effectiveTenantId, entity, recordId: updatedRecord.id, previous: previousData, current: mergedData as Record<string, unknown>, user: currentUser });
 
-    this.triggerAutomations(
-      hasStatusChange ? 'status-changed' : 'updated',
-      effectiveTenantId,
-      { id: entity.id, slug: entitySlug, name: entity.name },
-      { id: updatedRecord.id, ...mergedData },
-      currentUser,
-      previousData,
-    );
+      this.triggerAutomations(
+        hasStatusChange ? 'status-changed' : 'updated',
+        effectiveTenantId,
+        { id: entity.id, slug: entitySlug, name: entity.name },
+        { id: updatedRecord.id, ...mergedData },
+        currentUser,
+        previousData,
+      );
+    }
 
     return { ...updatedRecord, data: omitFields(updatedRecord.data, hiddenFieldSlugs(fieldPerms)) };
   }

@@ -105,14 +105,34 @@ class DataCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    // Title
-                    Text(
-                      title,
-                      style: AppTypography.labelMedium.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    // Title (ficha em andamento leva a etiqueta)
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            title,
+                            style: AppTypography.labelMedium.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (data['_draft'] == true) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                            decoration: BoxDecoration(
+                              border: Border.all(color: Colors.amber.shade600),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              'Em andamento',
+                              style: AppTypography.caption.copyWith(color: Colors.amber.shade800, fontSize: 10),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                     if (detailFields.isNotEmpty) ...[
                       const SizedBox(height: 4),

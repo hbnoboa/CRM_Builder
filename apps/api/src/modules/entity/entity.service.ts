@@ -894,14 +894,15 @@ export class EntityService {
   }
 
   // Validar dados baseado na definicao dos campos
-  validateData(fields: FieldDefinition[], data: Record<string, any>): string[] {
+  /** draft: registro em andamento (salvo aos poucos): so confere o formato, nao cobra obrigatorio. */
+  validateData(fields: FieldDefinition[], data: Record<string, any>, options: { draft?: boolean } = {}): string[] {
     const errors: string[] = [];
 
     for (const field of fields) {
       const value = data[field.slug];
 
       // Verificar requiredIf (condicional)
-      if (field.requiredIf && this.evaluateCondition(field.requiredIf, data)) {
+      if (!options.draft && field.requiredIf && this.evaluateCondition(field.requiredIf, data)) {
         if (value === undefined || value === null || value === '') {
           errors.push(`Campo "${field.name}" e obrigatorio nesta condicao`);
           continue;
@@ -909,7 +910,7 @@ export class EntityService {
       }
 
       // Verificar campos obrigatorios
-      if (field.required && (value === undefined || value === null || value === '')) {
+      if (!options.draft && field.required && (value === undefined || value === null || value === '')) {
         errors.push(`Campo "${field.name}" e obrigatorio`);
         continue;
       }

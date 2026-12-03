@@ -78,6 +78,8 @@ export function NewRecordAlert({ entitySlug, titleField, label }: { entitySlug: 
       } catch {
         return; // o cargo desta pessoa nao ve este registro
       }
+      // Ficha em andamento (salvamento automatico): toca quando a pessoa concluir
+      if (record?.data?._draft === true) return;
       setFresh((n) => n + 1);
       if (!muted && audio.current?.state === 'running') chime(audio.current);
       const rawTitle = titleField ? record?.data?.[titleField] : undefined;
