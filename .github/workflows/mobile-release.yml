@@ -14,9 +14,20 @@ on:
         options:
           - apk
           - appbundle
+      target:
+        description: 'Servidor que o app usa (dev para testes; substitui o app de prod no celular, mesmo pacote)'
+        required: true
+        default: 'prod'
+        type: choice
+        options:
+          - prod
+          - dev
 
 env:
   FLUTTER_VERSION: '3.38.4'
+  # dev: API e sincronizacao do dev, e o nome "CRM Builder DEV" no celular
+  DART_DEFINES: ${{ inputs.target == 'dev' && '--dart-define=API_URL=https://dev.iossystem.com.br/api/v1 --dart-define=POWERSYNC_URL=https://dev.iossystem.com.br/sync' || '' }}
+  APP_LABEL: ${{ inputs.target == 'dev' && 'CRM Builder DEV' || 'CRM Builder' }}
 
 jobs:
   # =====================
@@ -102,16 +113,16 @@ jobs:
 
       - name: Build APK (split per ABI)
         if: inputs.build_type == 'apk' || github.event_name == 'push'
-        run: flutter build apk --split-per-abi --release
+        run: flutter build apk --split-per-abi --release $DART_DEFINES
 
       - name: Build App Bundle
         if: inputs.build_type == 'appbundle'
-        run: flutter build appbundle --release
+        run: flutter build appbundle --release $DART_DEFINES
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: android-release
+          name: android-release-${{ inputs.target || 'prod' }}
           path: |
             apps/mobile/build/app/outputs/flutter-apk/*.apk
             apps/mobile/build/app/outputs/bundle/release/*.aab

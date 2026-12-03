@@ -27,6 +27,8 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         multiDexEnabled = true
+        // Nome no celular: o APK de testes (servidor dev) aparece como "CRM Builder DEV"
+        manifestPlaceholders["appLabel"] = System.getenv("APP_LABEL") ?: "CRM Builder"
     }
 
     buildTypes {
