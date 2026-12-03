@@ -2,7 +2,15 @@ plugins {
     id("com.android.application")
     id("kotlin-android")
     id("dev.flutter.flutter-gradle-plugin")
-    id("com.google.gms.google-services")
+    id("com.google.gms.google-services") apply false
+}
+
+// APK de testes (servidor dev) com pacote proprio (".dev"): fica instalado junto com o de
+// prod. O google-services.json so tem o pacote de prod, entao o Firebase (push) entra so
+// no de prod; no de dev a inicializacao falha e o app segue sem push (ja tratado no app).
+val appIdSuffix = System.getenv("APP_ID_SUFFIX") ?: ""
+if (appIdSuffix.isEmpty()) {
+    apply(plugin = "com.google.gms.google-services")
 }
 
 android {
@@ -29,6 +37,7 @@ android {
         multiDexEnabled = true
         // Nome no celular: o APK de testes (servidor dev) aparece como "CRM Builder DEV"
         manifestPlaceholders["appLabel"] = System.getenv("APP_LABEL") ?: "CRM Builder"
+        if (appIdSuffix.isNotEmpty()) applicationIdSuffix = appIdSuffix
     }
 
     buildTypes {

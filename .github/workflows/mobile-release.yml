@@ -15,7 +15,7 @@ on:
           - apk
           - appbundle
       target:
-        description: 'Servidor que o app usa (dev para testes; substitui o app de prod no celular, mesmo pacote)'
+        description: 'Servidor que o app usa (dev: pacote proprio ".dev", instala junto com o de prod, sem push)'
         required: true
         default: 'prod'
         type: choice
@@ -28,6 +28,7 @@ env:
   # dev: API e sincronizacao do dev, e o nome "CRM Builder DEV" no celular
   DART_DEFINES: ${{ inputs.target == 'dev' && '--dart-define=API_URL=https://dev.iossystem.com.br/api/v1 --dart-define=POWERSYNC_URL=https://dev.iossystem.com.br/sync' || '' }}
   APP_LABEL: ${{ inputs.target == 'dev' && 'CRM Builder DEV' || 'CRM Builder' }}
+  APP_ID_SUFFIX: ${{ inputs.target == 'dev' && '.dev' || '' }}
 
 jobs:
   # =====================
