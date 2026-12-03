@@ -56,6 +56,16 @@ export interface DashboardFilterOptions {
   dateEnd?: string;
 }
 
+/**
+ * Registro em andamento (formulario sendo preenchido, salvo aos poucos): data._draft = true.
+ * Fora de paineis, numeros e relatorios. "Vazio ou falso", nunca NOT(= true): o NOT de um
+ * caminho JSON que nao existe da nulo e tiraria todos os registros normais.
+ */
+export const NOT_DRAFT: Prisma.EntityDataWhereInput = {
+  OR: [{ data: { path: ['_draft'], equals: Prisma.AnyNull } }, { data: { path: ['_draft'], equals: false } }],
+};
+export const isDraftData = (data: unknown) => !!data && typeof data === 'object' && (data as Record<string, unknown>)._draft === true;
+
 export interface BuildWhereOptions {
   entitySlug: string;
   user: CurrentUser;
@@ -69,6 +79,7 @@ export interface BuildWhereOptions {
   hasChildrenIn?: string;
   skipScope?: boolean;            // para operacoes de sistema
   onlyDeleted?: boolean;          // lixeira: so registros excluidos (mesmas regras de visibilidade)
+  includeDrafts?: boolean;        // lista e registro: tambem os em andamento (paineis e numeros nao)
 }
 
 export interface BuildWhereResult {
@@ -117,6 +128,7 @@ export class EntityDataQueryService {
       hasChildrenIn,
       skipScope,
       onlyDeleted,
+      includeDrafts,
     } = options;
 
     const effectiveTenantId = getEffectiveTenantId(user, queryTenantId);
@@ -211,6 +223,13 @@ export class EntityDataQueryService {
     // 13. Busca textual
     if (search) {
       this.applySearchClause(where, search, entity, hidden);
+    }
+
+    // 14. Em andamento: fora dos paineis e numeros (a lista e o registro pedem includeDrafts).
+    // Entra no AND sem mudar a forma do where (buildArchivedWhere e quem chama leem os campos).
+    if (!includeDrafts) {
+      const and = Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : [];
+      where.AND = [...and, NOT_DRAFT];
     }
 
     return { where, entity, effectiveTenantId };

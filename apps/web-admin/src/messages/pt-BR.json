@@ -694,7 +694,15 @@
     "selectRecord": "Selecionar registro",
     "cardTitleFallback": "Registro",
     "waitingUploads": "Preparando fotos...",
-    "savedOnDevice": "Sem internet: salvo no aparelho. Envia sozinho quando a conexão voltar."
+    "savedOnDevice": "Sem internet: salvo no aparelho. Envia sozinho quando a conexão voltar.",
+    "finish": "Concluir",
+    "inProgress": "Em andamento",
+    "autosaveSaving": "Salvando…",
+    "autosaveSaved": "Salvo automaticamente às {time} (em andamento até concluir)",
+    "autosaveLocal": "Guardado neste aparelho às {time}; vai para o servidor quando a internet voltar",
+    "draftFound": "Há um rascunho de {time} que não foi concluído.",
+    "draftContinue": "Continuar de onde parei",
+    "draftDiscard": "Descartar"
   },
   "rolesPage": {
     "title": "Cargos",

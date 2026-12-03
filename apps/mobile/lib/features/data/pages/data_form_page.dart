@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -34,8 +35,18 @@ class DataFormPage extends ConsumerStatefulWidget {
   ConsumerState<DataFormPage> createState() => _DataFormPageState();
 }
 
-class _DataFormPageState extends ConsumerState<DataFormPage> {
+class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBindingObserver {
   final _formKey = GlobalKey<FormState>();
+
+  // Ficha em andamento: a cada pausa o que foi preenchido e gravado no aparelho como
+  // "Em andamento" (_draft) e sobe sozinho quando houver sinal. Bateria acabando ou app
+  // fechado nao perdem nada; "Concluir" cobra os obrigatorios e fecha a ficha.
+  bool _isDraftRecord = false;
+  bool _draftActive = false;
+  bool _autosaving = false;
+  Timer? _autosaveTimer;
+  DateTime? _autosavedAt;
+  bool get _canAutosave => !widget.isEditing || _isDraftRecord;
   final Map<String, dynamic> _values = {};
   Map<String, dynamic> _initialValues = {};
   bool _isLoading = false;
@@ -56,7 +67,70 @@ class _DataFormPageState extends ConsumerState<DataFormPage> {
     super.initState();
     // Generate record ID upfront so image uploads can reference it
     _recordId = widget.recordId ?? const Uuid().v4();
+    WidgetsBinding.instance.addObserver(this);
     _loadData();
+  }
+
+  @override
+  void dispose() {
+    _autosaveTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// App indo para segundo plano (trocou de app, tela apagou, bateria acabando): grava ja.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+      _autosaveTimer?.cancel();
+      _autosave();
+    }
+  }
+
+  void _scheduleAutosave() {
+    if (!_canAutosave || _saved) return;
+    _autosaveTimer?.cancel();
+    _autosaveTimer = Timer(const Duration(seconds: 2), _autosave);
+  }
+
+  /// O que vai para o registro: so os campos que o cargo edita, selects com o valor puro.
+  Map<String, dynamic> _dataToSend() {
+    final editableFields = ref.read(permissionsProvider).getEditableFields(widget.entitySlug);
+    return normalizeSelectValues(
+      editableFields != null
+          ? Map<String, dynamic>.fromEntries(
+              _values.entries.where((e) => editableFields.contains(e.key)),
+            )
+          : Map<String, dynamic>.from(_values),
+      _fields,
+    );
+  }
+
+  Future<void> _autosave() async {
+    if (_autosaving || _saved || !mounted || !_canAutosave || !_isInitialized) return;
+    if (!_draftActive && !_hasUnsavedChanges) return;
+    _autosaving = true;
+    try {
+      final repo = ref.read(dataRepositoryProvider);
+      final data = {..._dataToSend(), '_draft': true};
+      if (_draftActive) {
+        await repo.updateRecord(entitySlug: widget.entitySlug, recordId: _recordId, data: data);
+      } else {
+        await repo.createRecord(
+          entitySlug: widget.entitySlug,
+          data: data,
+          parentRecordId: widget.parentRecordId,
+          id: _recordId,
+        );
+        _draftActive = true;
+      }
+      _initialValues = Map<String, dynamic>.from(_values);
+      if (mounted) setState(() => _autosavedAt = DateTime.now());
+    } catch (e) {
+      debugPrint('[DataForm] Salvamento automatico falhou: $e');
+    } finally {
+      _autosaving = false;
+    }
   }
 
   Future<void> _loadData() async {
@@ -113,6 +187,9 @@ class _DataFormPageState extends ConsumerState<DataFormPage> {
           final data = jsonDecode(record['data'] as String? ?? '{}');
           if (data is Map<String, dynamic>) {
             _values.addAll(data);
+            _isDraftRecord = data['_draft'] == true;
+            _draftActive = _isDraftRecord;
+            _values.remove('_draft');
           }
         } catch (_) {}
       }
@@ -260,7 +337,13 @@ class _DataFormPageState extends ConsumerState<DataFormPage> {
     // Dismiss keyboard before submitting
     FocusScope.of(context).unfocus();
 
+    _autosaveTimer?.cancel();
     setState(() => _isLoading = true);
+    // Um salvamento automatico ainda gravando: espera (senao a conclusao chega antes do registro)
+    while (_autosaving) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    final finishingDraft = _draftActive;
 
     try {
       final repo = ref.read(dataRepositoryProvider);
@@ -287,7 +370,15 @@ class _DataFormPageState extends ConsumerState<DataFormPage> {
         }
       }
 
-      if (widget.isEditing) {
+      if (finishingDraft) {
+        // Concluir o que estava em andamento
+        dataToSend['_draft'] = false;
+        await repo.updateRecord(
+          entitySlug: widget.entitySlug,
+          recordId: _recordId,
+          data: dataToSend,
+        );
+      } else if (widget.isEditing) {
         await repo.updateRecord(
           entitySlug: widget.entitySlug,
           recordId: widget.recordId!,
@@ -307,9 +398,11 @@ class _DataFormPageState extends ConsumerState<DataFormPage> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              widget.isEditing
-                  ? 'Registro atualizado'
-                  : 'Registro criado',
+              finishingDraft
+                  ? 'Registro concluido'
+                  : widget.isEditing
+                      ? 'Registro atualizado'
+                      : 'Registro criado',
             ),
           ),
         );
@@ -371,9 +464,22 @@ class _DataFormPageState extends ConsumerState<DataFormPage> {
     }
 
     return PopScope(
-      canPop: !_hasUnsavedChanges,
+      canPop: !_hasUnsavedChanges && !_canAutosave,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
+        // Ficha em andamento: sair grava o que falta e a ficha fica na lista para continuar
+        if (_canAutosave) {
+          _autosaveTimer?.cancel();
+          await _autosave();
+          if (!context.mounted) return;
+          if (_draftActive) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Ficou em andamento. Continue quando quiser.')),
+            );
+          }
+          Navigator.of(context).pop();
+          return;
+        }
         final discard = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -408,7 +514,7 @@ class _DataFormPageState extends ConsumerState<DataFormPage> {
         leading: IconButton(
           icon: const Icon(Icons.close),
           onPressed: () {
-            if (_hasUnsavedChanges) {
+            if (_hasUnsavedChanges || _canAutosave) {
               // Trigger the PopScope handler
               Navigator.of(context).maybePop();
             } else {
@@ -425,7 +531,7 @@ class _DataFormPageState extends ConsumerState<DataFormPage> {
                     height: 20,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : const Text('Salvar'),
+                : Text(_draftActive ? 'Concluir' : 'Salvar'),
           ),
         ],
       ),
@@ -440,6 +546,26 @@ class _DataFormPageState extends ConsumerState<DataFormPage> {
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
+                if (_autosavedAt != null || _isDraftRecord)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Row(
+                      children: [
+                        Icon(Icons.cloud_done_outlined, size: 16, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            _autosavedAt != null
+                                ? 'Salvo no aparelho às ${TimeOfDay.fromDateTime(_autosavedAt!).format(context)} (em andamento até concluir)'
+                                : 'Em andamento: continue e toque em Concluir',
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ..._fields
                     .where((f) {
                       final fieldMap = f as Map<String, dynamic>;
@@ -517,12 +643,14 @@ class _DataFormPageState extends ConsumerState<DataFormPage> {
                           // Update computed fields when any value changes
                           _updateComputedFields();
                         });
+                        _scheduleAutosave();
                       },
                       onAutoFill: (updates) {
                         setState(() {
                           _values.addAll(updates);
                           _updateComputedFields();
                         });
+                        _scheduleAutosave();
                       },
                     ),
                   );
@@ -544,7 +672,7 @@ class _DataFormPageState extends ConsumerState<DataFormPage> {
                           color: Theme.of(context).colorScheme.onPrimary,
                         ),
                       )
-                    : Text(widget.isEditing ? 'Salvar alteracoes' : 'Criar'),
+                    : Text(_draftActive ? 'Concluir' : widget.isEditing ? 'Salvar alteracoes' : 'Criar'),
               ),
             ),
               ],

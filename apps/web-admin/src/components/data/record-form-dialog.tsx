@@ -29,6 +29,7 @@ import { useAuthStore } from '@/stores/auth-store';
 import { toast } from 'sonner';
 import { useTenant } from '@/stores/tenant-context';
 import { api } from '@/lib/api';
+import { dataService } from '@/services/data.service';
 import { useQuery } from '@tanstack/react-query';
 import dynamic from 'next/dynamic';
 import type { EntityField, FieldType } from '@/types';
@@ -204,6 +205,21 @@ export function RecordFormFields({
 
   const [formData, setFormData] = useState<Record<string, unknown>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  // ── Salvamento automatico (ficha longa: bateria, aba fechada, sinal que cai) ──
+  // Registro novo (ou em andamento) vai para o servidor como "Em andamento" (_draft) a cada
+  // pausa; "Salvar" conclui. O que foi digitado tambem fica no navegador para retomar.
+  const isDraftRecord = record?.data?._draft === true;
+  const canAutosave = !submitOverride && !readOnly && (!isEditing || isDraftRecord);
+  /** Registro em andamento no servidor (o aberto, ou o criado pelo salvamento automatico). */
+  const draftIdRef = useRef<string | null>(isDraftRecord && record ? record.id : null);
+  /** O que o salvamento automatico ja gravou (campo apagado depois vai como vazio). */
+  const savedRef = useRef<Record<string, unknown>>({});
+  const autosavingRef = useRef(false);
+  const [touched, setTouched] = useState(false);
+  const [autoSaved, setAutoSaved] = useState<{ at: Date; state: 'saving' | 'saved' | 'local' } | null>(null);
+  const localKey = `crm-rascunho:${tenantId ?? ''}:${entityProp.slug}:${record?.id ?? 'novo'}:${parentRecordId ?? ''}`;
+  const [localDraft, setLocalDraft] = useState<{ data: Record<string, unknown>; draftId: string | null; at: string } | null>(null);
   const [apiOptions, setApiOptions] = useState<Record<string, ApiOption[]>>({});
   const [loadingApiOptions, setLoadingApiOptions] = useState<Record<string, boolean>>({});
   const [relationOptions, setRelationOptions] = useState<Record<string, ApiOption[]>>({});
@@ -507,6 +523,7 @@ export function RecordFormFields({
 
   const handleFieldChange = (fieldSlug: string, value: unknown) => {
     setFormData((prev) => ({ ...prev, [fieldSlug]: value }));
+    setTouched(true);
     onDirtyChange?.(true);
     if (errors[fieldSlug]) {
       setErrors((prev) => { const newErrors = { ...prev }; delete newErrors[fieldSlug]; return newErrors; });
@@ -618,6 +635,117 @@ export function RecordFormFields({
     return Object.keys(newErrors).length === 0;
   };
 
+  // Rascunho guardado no navegador (de uma vez que a aba fechou ou a bateria acabou)
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(localKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { data: Record<string, unknown>; draftId: string | null; at: string };
+      const recordUpdated = (record as { updatedAt?: string } | null | undefined)?.updatedAt;
+      // Rascunho mais velho que o registro gravado nao vale mais
+      if (recordUpdated && new Date(parsed.at) <= new Date(recordUpdated)) { localStorage.removeItem(localKey); return; }
+      setLocalDraft(parsed);
+    } catch { /* navegador sem armazenamento: segue sem rascunho */ }
+  }, [localKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const clearLocalDraft = useCallback(() => {
+    try { localStorage.removeItem(localKey); } catch { /* idem */ }
+    setLocalDraft(null);
+  }, [localKey]);
+
+  const restoreLocalDraft = () => {
+    if (!localDraft) return;
+    setFormData((prev) => ({ ...prev, ...localDraft.data }));
+    if (localDraft.draftId && canAutosave) draftIdRef.current = localDraft.draftId;
+    setLocalDraft(null);
+    setTouched(true);
+    onDirtyChange?.(true);
+  };
+
+  // Cada mudanca fica no navegador (rapido, funciona sem internet)
+  useEffect(() => {
+    if (!touched) return;
+    const timer = setTimeout(() => {
+      try { localStorage.setItem(localKey, JSON.stringify({ data: formData, draftId: draftIdRef.current, at: new Date().toISOString() })); } catch { /* cheio ou bloqueado */ }
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [formData, touched, localKey]);
+
+  // E vai para o servidor como "Em andamento" depois de uma pausa
+  useEffect(() => {
+    if (!touched || !canAutosave) return;
+    const timer = setTimeout(() => { void autosave(); }, 3000);
+    return () => clearTimeout(timer);
+  }, [formData, touched, canAutosave]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const autosave = async () => {
+    if (autosavingRef.current || uploadsBusy) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) { setAutoSaved({ at: new Date(), state: 'local' }); return; }
+    const data: Record<string, unknown> = {};
+    collectFieldData(data);
+    if (Object.keys(data).length === 0) return;
+    autosavingRef.current = true;
+    setAutoSaved((prev) => ({ at: prev?.at ?? new Date(), state: 'saving' }));
+    try {
+      const body = { ...data, _draft: true };
+      if (draftIdRef.current) {
+        await dataService.update(entity.slug, draftIdRef.current, body);
+      } else {
+        // Mesmo id do salvar: repetir nao cria outro registro
+        const created = await dataService.create(entity.slug, body, parentRecordId, newRecordId.current);
+        draftIdRef.current = created?.id ?? newRecordId.current;
+      }
+      savedRef.current = { ...savedRef.current, ...data };
+      setAutoSaved({ at: new Date(), state: 'saved' });
+    } catch {
+      // Fica no navegador; tenta de novo na proxima mudanca
+      setAutoSaved({ at: new Date(), state: 'local' });
+    } finally {
+      autosavingRef.current = false;
+    }
+  };
+
+  /** Valores do formulario no formato gravado (salvar e salvamento automatico usam). */
+  const collectFieldData = (processedData: Record<string, unknown>) => {
+    entity.fields?.forEach((field) => {
+      // Sub-entity, section-title, and computed fields are not user-editable, skip them
+      if (field.type === 'sub-entity' || field.type === 'section-title' || field.type === 'formula' || field.type === 'rollup' || field.type === 'lookup') return;
+      // Skip fields the user cannot edit (field-level permissions)
+      if (editableFields && !editableFields.includes(field.slug)) return;
+      if (readOnlyByRole.has(field.slug)) return;
+      const value = formData[field.slug];
+      // Campo apagado na edicao: manda vazio (null). Sem isso a API junta com o gravado e o
+      // valor antigo fica (ex.: "Preco da loja" apagado nao voltava ao preco padrao).
+      if (value === '' || value === null) {
+        // O que ja esta gravado: o registro aberto ou o que o salvamento automatico mandou
+        const before = savedRef.current[field.slug] ?? (record?.data as Record<string, unknown> | undefined)?.[field.slug];
+        if (before !== undefined && before !== null && before !== '') processedData[field.slug] = null;
+        return;
+      }
+      if (value !== undefined && value !== '') {
+        if (field.type === 'number' || field.type === 'rating' || field.type === 'slider') {
+          processedData[field.slug] = Number(value);
+        } else if (field.type === 'currency' || field.type === 'percentage') {
+          processedData[field.slug] = parseCurrencyInput(String(value));
+        } else if (field.type === 'relation') {
+          // Save as {value, label} so the data list shows the display name
+          const id = String(value);
+          const options = relationOptions[field.slug] || [];
+          const option = options.find(o => o.value === id);
+          processedData[field.slug] = option ? { value: id, label: option.label } : id;
+        } else if (field.type === 'api-select') {
+          // Same as relation: save as {value, label} so display shows the name
+          const id = String(value);
+          const options = apiOptions[field.slug] || [];
+          const option = options.find(o => o.value === id);
+          processedData[field.slug] = option ? { value: id, label: option.label } : id;
+        } else {
+          processedData[field.slug] = value;
+        }
+      }
+    });
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     // A sub-entidade abre um RecordFormDialog ANINHADO. O Radix portala o conteúdo,
@@ -663,56 +791,26 @@ export function RecordFormFields({
         console.warn('Geolocation capture failed:', e);
       }
     }
-    entity.fields?.forEach((field) => {
-      // Sub-entity, section-title, and computed fields are not user-editable, skip them
-      if (field.type === 'sub-entity' || field.type === 'section-title' || field.type === 'formula' || field.type === 'rollup' || field.type === 'lookup') return;
-      // Skip fields the user cannot edit (field-level permissions)
-      if (editableFields && !editableFields.includes(field.slug)) return;
-      if (readOnlyByRole.has(field.slug)) return;
-      const value = formData[field.slug];
-      // Campo apagado na edicao: manda vazio (null). Sem isso a API junta com o gravado e o
-      // valor antigo fica (ex.: "Preco da loja" apagado nao voltava ao preco padrao).
-      if ((value === '' || value === null) && isEditing && record) {
-        const before = (record.data as Record<string, unknown> | undefined)?.[field.slug];
-        if (before !== undefined && before !== null && before !== '') processedData[field.slug] = null;
-        return;
-      }
-      if (value !== undefined && value !== '') {
-        if (field.type === 'number' || field.type === 'rating' || field.type === 'slider') {
-          processedData[field.slug] = Number(value);
-        } else if (field.type === 'currency' || field.type === 'percentage') {
-          processedData[field.slug] = parseCurrencyInput(String(value));
-        } else if (field.type === 'relation') {
-          // Save as {value, label} so the data list shows the display name
-          const id = String(value);
-          const options = relationOptions[field.slug] || [];
-          const option = options.find(o => o.value === id);
-          processedData[field.slug] = option ? { value: id, label: option.label } : id;
-        } else if (field.type === 'api-select') {
-          // Same as relation: save as {value, label} so display shows the name
-          const id = String(value);
-          const options = apiOptions[field.slug] || [];
-          const option = options.find(o => o.value === id);
-          processedData[field.slug] = option ? { value: id, label: option.label } : id;
-        } else {
-          processedData[field.slug] = value;
-        }
-      }
-    });
+    collectFieldData(processedData);
+    // Em andamento: salvar conclui (agora cobra os obrigatorios e conta como registro novo)
+    if (draftIdRef.current) processedData._draft = false;
 
     // Sem internet, ou a conexao caiu no meio: guarda no aparelho e libera a tela. A fila
     // (lib/outbox) sobe sozinha quando a internet volta, igual ao app do celular.
     const queue = async () => {
       if (!owner) return false;
+      const target = draftIdRef.current ?? (isEditing && record ? record.id : null);
       await enqueue(owner, {
-        op: isEditing && record ? 'update' : 'create',
+        op: target ? 'update' : 'create',
         entitySlug: entity.slug,
         entityName: entity.name,
-        recordId: isEditing && record ? record.id : newRecordId.current,
+        recordId: target ?? newRecordId.current,
         parentRecordId: isEditing ? undefined : parentRecordId,
         data: processedData,
       });
       if (!isEditing) newRecordId.current = crypto.randomUUID();
+      draftIdRef.current = null;
+      clearLocalDraft();
       toast.info(t('savedOnDevice'));
       onDirtyChange?.(false);
       onSubmitted?.(undefined);
@@ -740,9 +838,10 @@ export function RecordFormFields({
       }
       let saved: { id: string } | undefined;
       try {
-        if (isEditing && record) {
-          await updateRecord.mutateAsync({ entitySlug: entity.slug, id: record.id, data });
-          saved = { id: record.id };
+        const target = draftIdRef.current ?? (isEditing && record ? record.id : null);
+        if (target) {
+          await updateRecord.mutateAsync({ entitySlug: entity.slug, id: target, data });
+          saved = { id: target };
         } else if (submitOverride) {
           // Save delegado (ex.: comando de chat cria via executeCommand + posta card).
           await submitOverride(data);
@@ -756,6 +855,9 @@ export function RecordFormFields({
         if (isTransientError(error)) toast.error(getErrorMessage(error));
         throw error;
       }
+      draftIdRef.current = null;
+      clearLocalDraft();
+      setTouched(false);
       onDirtyChange?.(false);
       onSubmitted?.(saved);
       onSuccess?.();
@@ -1783,6 +1885,22 @@ export function RecordFormFields({
   // abaixo embrulha isto num Dialog; o builder usa direto (readOnly).
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
+      {localDraft && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200" data-testid="form-draft-found">
+          <span className="flex-1">{t('draftFound', { time: new Date(localDraft.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) })}</span>
+          <Button type="button" size="sm" onClick={restoreLocalDraft} data-testid="form-draft-continue">{t('draftContinue')}</Button>
+          <Button type="button" size="sm" variant="ghost" onClick={clearLocalDraft}>{t('draftDiscard')}</Button>
+        </div>
+      )}
+      {(autoSaved || isDraftRecord) && (
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground" data-testid="form-autosave">
+          {autoSaved?.state === 'saving' ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle className="h-3 w-3" />}
+          {autoSaved?.state === 'saving' ? t('autosaveSaving')
+            : autoSaved?.state === 'local' ? t('autosaveLocal', { time: autoSaved.at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })
+            : autoSaved ? t('autosaveSaved', { time: autoSaved.at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })
+            : t('inProgress')}
+        </p>
+      )}
       {errors._form && (
         <div className="bg-destructive/10 border border-destructive/20 text-destructive px-4 py-3 rounded-md text-sm">{errors._form}</div>
       )}
@@ -1828,7 +1946,7 @@ export function RecordFormFields({
           {!isLocked && !readOnly && (
             <Button type="submit" disabled={isLoading || uploadsBusy || !entity.fields?.length}>
               {(isLoading || uploadsBusy) && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {isLoading ? tCommon('saving') : uploadsBusy ? t('waitingUploads') : isEditing ? tCommon('save') : tCommon('create')}
+              {isLoading ? tCommon('saving') : uploadsBusy ? t('waitingUploads') : isDraftRecord || autoSaved?.state === 'saved' ? t('finish') : isEditing ? tCommon('save') : tCommon('create')}
             </Button>
           )}
         </DialogFooter>

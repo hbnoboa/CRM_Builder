@@ -54,6 +54,7 @@ export class TrashService {
       user,
       includeChildren: true,
       onlyDeleted: true,
+      includeDrafts: true,
       search: search || undefined,
     });
     const and: Prisma.EntityDataWhereInput[] = [where, ROOTS_ONLY];

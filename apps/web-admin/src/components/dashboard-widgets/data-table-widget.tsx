@@ -1309,7 +1309,12 @@ function DataTableWidgetInner({ entitySlug, config, title, ctx }: DataTableWidge
                     </div>
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-semibold">{first ? renderCellValue(record, first) : t('cardTitleFallback')}</div>
+                    <div className="truncate text-sm font-semibold">
+                      {first ? renderCellValue(record, first) : t('cardTitleFallback')}
+                      {(record.data as Record<string, unknown> | undefined)?._draft === true && (
+                        <Badge variant="outline" className="ml-2 border-amber-400 text-[10px] text-amber-700 dark:text-amber-300">{t('inProgress')}</Badge>
+                      )}
+                    </div>
                     {rest.length > 0 && (
                       <div className="mt-1 flex flex-wrap gap-x-2 gap-y-1">
                         {rest.map((field) => (
@@ -1411,6 +1416,9 @@ function DataTableWidgetInner({ entitySlug, config, title, ctx }: DataTableWidge
                       {colIndex === 0 && canOpen ? (
                         <span className="font-medium text-primary hover:underline">{renderCellValue(record, field)}</span>
                       ) : renderCellValue(record, field)}
+                      {colIndex === 0 && (record.data as Record<string, unknown> | undefined)?._draft === true && (
+                        <Badge variant="outline" className="ml-2 border-amber-400 text-[10px] text-amber-700 dark:text-amber-300" data-testid="record-in-progress">{t('inProgress')}</Badge>
+                      )}
                     </TableCell>
                   ))}
                   <TableCell>
