@@ -22,6 +22,16 @@ on:
         options:
           - prod
           - dev
+      source_ref:
+        description: 'Codigo a montar (vazio = o da branch escolhida). Ex.: main para o app de prod.'
+        required: false
+        default: ''
+        type: string
+      run_tests:
+        description: 'Rodar analise e testes antes (desligue para montar codigo ja em prod com testes antigos)'
+        required: false
+        default: true
+        type: boolean
 
 env:
   FLUTTER_VERSION: '3.38.4'
@@ -35,6 +45,7 @@ jobs:
   # Flutter: Analyze & Test
   # =====================
   test:
+    if: github.event_name == 'push' || inputs.run_tests
     name: Test
     runs-on: ubuntu-latest
     defaults:
@@ -43,6 +54,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -69,12 +82,15 @@ jobs:
     name: Build Android
     runs-on: ubuntu-latest
     needs: test
+    if: ${{ !cancelled() && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     defaults:
       run:
         working-directory: apps/mobile
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -123,7 +139,7 @@ jobs:
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: android-release-${{ inputs.target || 'prod' }}
+          name: android-release-${{ inputs.target || 'prod' }}-${{ inputs.source_ref || github.ref_name }}
           path: |
             apps/mobile/build/app/outputs/flutter-apk/*.apk
             apps/mobile/build/app/outputs/bundle/release/*.aab
@@ -136,12 +152,15 @@ jobs:
     name: Build iOS
     runs-on: macos-latest
     needs: test
+    if: ${{ !cancelled() && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     defaults:
       run:
         working-directory: apps/mobile
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
