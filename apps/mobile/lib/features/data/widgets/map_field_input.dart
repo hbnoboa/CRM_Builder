@@ -257,9 +257,9 @@ class _MapFieldInputState extends State<MapFieldInput> {
       children: [
         // Label
         Text(
-          widget.field['name'] as String? ??
-              widget.field['label'] as String? ??
-              'Localizacao',
+          widget.field['label'] as String? ??
+              widget.field['name'] as String? ??
+              'Localização',
           style: AppTypography.labelMedium,
         ),
         if (widget.field['helpText'] != null) ...[
@@ -281,7 +281,7 @@ class _MapFieldInputState extends State<MapFieldInput> {
                   controller: _searchController,
                   enabled: widget.enabled,
                   decoration: InputDecoration(
-                    hintText: 'Buscar endereco...',
+                    hintText: 'Buscar endereço...',
                     isDense: true,
                     suffixIcon: _isReversing
                         ? const Padding(
