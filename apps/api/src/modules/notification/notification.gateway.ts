@@ -240,7 +240,7 @@ export class NotificationGateway
    *
    * @param excludeUserId - Optional userId to exclude from receiving this event (avoids infinite loops)
    */
-  emitDataChanged(tenantId: string, payload: { operation: string; entitySlug: string; [key: string]: unknown }, excludeUserId?: string) {
+  emitDataChanged(tenantId: string, payload: { operation: string; entitySlug: string; [key: string]: unknown }, excludeUserId?: string, excludeSocketId?: string) {
     // #19 item 8: escopo por (tenant, entidade). Emite para a sala do tenant
     // (todos que ouvem o tenant inteiro) E para a sala da entidade
     // (clientes que assinam so aquela entidade). socket.io deduplica a entrega
@@ -250,7 +250,11 @@ export class NotificationGateway
     const entityRoom = `tenant:${tenantId}:entity:${payload.entitySlug}`;
     const target = this.server.to(tenantRoom).to(entityRoom);
 
-    if (excludeUserId) {
+    if (excludeSocketId) {
+      // So a aba que fez a mudanca fica de fora (cada socket esta na sala com o proprio id)
+      this.safeEmit(() => target.except(excludeSocketId).emit('data-changed', payload));
+      this.logger.log(`📡 data-changed: ${payload.operation} ${payload.entitySlug} → ${tenantRoom}+${entityRoom} (exceto a aba de origem)`);
+    } else if (excludeUserId) {
       // Broadcast EXCETO o usuário que originou a mudança (evita loop)
       this.safeEmit(() => target.except(`user:${excludeUserId}`).emit('data-changed', payload));
       this.logger.log(`📡 data-changed: ${payload.operation} ${payload.entitySlug} → ${tenantRoom}+${entityRoom} (exceto ${excludeUserId})`);

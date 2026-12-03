@@ -49,6 +49,16 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
   bool get _canAutosave => !widget.isEditing || _isDraftRecord;
   final Map<String, dynamic> _values = {};
   Map<String, dynamic> _initialValues = {};
+  /// Versao de cada campo na chave do widget: muda quando o valor vem de fora da digitacao
+  /// (preenchimento automatico, campo calculado, escolha). Recriar o campo a cada letra
+  /// tirava o foco do teclado.
+  final Map<String, int> _fieldRev = {};
+  Timer? _rebuildTimer;
+  /// Campos de escolha (sem teclado): recriados quando o valor muda, como antes.
+  static const _pickerTypes = {
+    'BOOLEAN', 'SELECT', 'API_SELECT', 'MULTI_SELECT', 'DATE', 'DATETIME', 'TIME', 'IMAGE',
+    'FILE', 'RATING', 'COLOR', 'SLIDER', 'ARRAY', 'RELATION', 'MAP', 'ZONE_DIAGRAM', 'HIDDEN',
+  };
   bool _isLoading = false;
   bool _isInitialized = false;
   bool _saved = false;
@@ -74,6 +84,7 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
   @override
   void dispose() {
     _autosaveTimer?.cancel();
+    _rebuildTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -247,9 +258,16 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
     return true;
   }
 
-  /// Update computed fields when values change
-  void _updateComputedFields() {
-    if (_ruleEvaluator == null) return;
+  void _bumpFields(Iterable<String> slugs) {
+    for (final slug in slugs) {
+      _fieldRev[slug] = (_fieldRev[slug] ?? 0) + 1;
+    }
+  }
+
+  /// Update computed fields when values change. Devolve os campos que mudaram.
+  Set<String> _updateComputedFields() {
+    final changed = <String>{};
+    if (_ruleEvaluator == null) return changed;
 
     for (final field in _fields) {
       final f = field as Map<String, dynamic>;
@@ -259,8 +277,10 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
       final computed = _ruleEvaluator!.getComputedValue(slug, _values);
       if (computed != null && computed != _values[slug]) {
         _values[slug] = computed;
+        changed.add(slug);
       }
     }
+    return changed;
   }
 
   bool get _hasUnsavedChanges {
@@ -621,11 +641,11 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
                     fieldWithRequired['required'] = true;
                   }
 
-                  // Use key with value to force rebuild when value changes externally (via onAutoFill)
                   final fieldValue = _values[slug];
-                  // Use a unique key that changes when value changes to force complete widget rebuild
-                  // This is necessary because TextFormField with initialValue only reads value once
-                  final fieldKey = ValueKey('field-$slug-${fieldValue?.toString() ?? 'null'}');
+                  // TextFormField le o initialValue uma vez: a chave muda so quando o valor vem
+                  // de fora da digitacao (_fieldRev), para o campo mostrar o novo valor
+                  final fieldKey = ValueKey('field-$slug-${_fieldRev[slug] ?? 0}');
+                  final fieldType = (fieldMap['type'] as String? ?? 'text').toUpperCase().replaceAll('-', '_');
 
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 16),
@@ -638,17 +658,30 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
                       entitySlug: widget.entitySlug,
                       recordId: _recordId,
                       onChanged: (value) {
-                        setState(() {
-                          _values[slug] = value;
-                          // Update computed fields when any value changes
-                          _updateComputedFields();
-                        });
+                        final wasDirty = _hasUnsavedChanges;
+                        _values[slug] = value;
+                        // Update computed fields when any value changes
+                        final computed = _updateComputedFields();
+                        _bumpFields(computed);
+                        final typing = !_pickerTypes.contains(fieldType);
+                        if (!typing) _bumpFields([slug]);
+                        _rebuildTimer?.cancel();
+                        if (typing && computed.isEmpty && wasDirty == _hasUnsavedChanges) {
+                          // Digitando: o campo ja mostra a letra; o resto do formulario
+                          // (regras de exibicao) redesenha numa pausa, nao a cada letra
+                          _rebuildTimer = Timer(const Duration(milliseconds: 300), () {
+                            if (mounted) setState(() {});
+                          });
+                        } else {
+                          setState(() {});
+                        }
                         _scheduleAutosave();
                       },
                       onAutoFill: (updates) {
                         setState(() {
                           _values.addAll(updates);
-                          _updateComputedFields();
+                          _bumpFields(updates.keys);
+                          _bumpFields(_updateComputedFields());
                         });
                         _scheduleAutosave();
                       },

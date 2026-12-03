@@ -413,6 +413,7 @@ export class DataService {
       entitySlug,
       recordId: record.id,
       userId: currentUser.id,
+      originSocketId: currentUser.originSocketId ?? null,
     });
 
     // Disparar webhooks e action chains (em andamento: so quando concluir)
@@ -1719,6 +1720,7 @@ export class DataService {
       entitySlug,
       recordId: updatedRecord.id,
       userId: currentUser.id,
+      originSocketId: currentUser.originSocketId ?? null,
     });
 
     // Disparar webhooks e action chains
@@ -1837,6 +1839,7 @@ export class DataService {
       entitySlug,
       recordId: id,
       userId: currentUser.id,
+      originSocketId: currentUser.originSocketId ?? null,
     });
     return { restored: allIds.length };
   }
@@ -1958,6 +1961,7 @@ export class DataService {
       entitySlug,
       recordId: id,
       userId: currentUser.id,
+      originSocketId: currentUser.originSocketId ?? null,
     });
 
     // Disparar webhooks e action chains
