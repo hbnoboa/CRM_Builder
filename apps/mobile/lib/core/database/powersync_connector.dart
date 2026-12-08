@@ -202,7 +202,25 @@ class CrmPowerSyncConnector extends PowerSyncBackendConnector {
     // Cache de entityId -> slug para evitar queries repetidas
     final entitySlugCache = <String, String>{};
 
-    for (final op in tx.crud) {
+    // Ficha em andamento gravada varias vezes (ex.: sem sinal): o PATCH manda a ficha
+    // inteira, entao so a ultima alteracao de cada registro vai ao servidor
+    final lastPatch = <String, int>{};
+    for (var i = 0; i < tx.crud.length; i++) {
+      final op = tx.crud[i];
+      if (op.table == 'EntityData' && op.op == UpdateType.patch && op.opData?['deletedAt'] == null) {
+        lastPatch[op.id] = i;
+      }
+    }
+
+    for (var i = 0; i < tx.crud.length; i++) {
+      final op = tx.crud[i];
+      if (op.table == 'EntityData' &&
+          op.op == UpdateType.patch &&
+          op.opData?['deletedAt'] == null &&
+          lastPatch[op.id] != i) {
+        _logger.d('PowerSync: alteracao repetida de ${op.id} juntada com a ultima');
+        continue;
+      }
       backoff.reset();
       var success = false;
 

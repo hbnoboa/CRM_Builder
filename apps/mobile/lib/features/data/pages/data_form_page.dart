@@ -10,6 +10,7 @@ import 'package:crm_mobile/core/permissions/permission_provider.dart';
 import 'package:crm_mobile/core/field_rules/field_rule_evaluator.dart';
 import 'package:crm_mobile/core/network/plan_errors.dart';
 import 'package:crm_mobile/features/data/data/data_repository.dart';
+import 'package:crm_mobile/features/data/data/form_draft_store.dart';
 import 'package:crm_mobile/features/data/widgets/dynamic_field.dart';
 import 'package:crm_mobile/features/data/widgets/sub_entity_section.dart';
 import 'package:crm_mobile/shared/utils/select_normalize.dart';
@@ -46,6 +47,10 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
   bool _autosaving = false;
   Timer? _autosaveTimer;
   DateTime? _autosavedAt;
+  /// Ficha em andamento vai ao servidor no maximo a cada 30 s (no aparelho, a cada pausa).
+  static const _serverInterval = Duration(seconds: 30);
+  Timer? _serverTimer;
+  DateTime? _lastDbSave;
   bool get _canAutosave => !widget.isEditing || _isDraftRecord;
   final Map<String, dynamic> _values = {};
   Map<String, dynamic> _initialValues = {};
@@ -85,6 +90,7 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
   void dispose() {
     _autosaveTimer?.cancel();
     _rebuildTimer?.cancel();
+    _serverTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -94,7 +100,7 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       _autosaveTimer?.cancel();
-      _autosave();
+      _autosave(force: true);
     }
   }
 
@@ -117,13 +123,29 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
     );
   }
 
-  Future<void> _autosave() async {
+  /// Ficha em andamento. A cada pausa grava no aparelho (arquivo, nao vai ao servidor).
+  /// No banco que sincroniza com o servidor: na primeira pausa (a ficha ja aparece "Em
+  /// andamento"), depois no maximo a cada 30 s, e na hora com [force] (sair da ficha, app
+  /// em segundo plano).
+  Future<void> _autosave({bool force = false}) async {
     if (_autosaving || _saved || !mounted || !_canAutosave || !_isInitialized) return;
-    if (!_draftActive && !_hasUnsavedChanges) return;
+    if (!_hasUnsavedChanges) return;
+    final data = {..._dataToSend(), '_draft': true};
+    final sinceDb = _lastDbSave == null ? null : DateTime.now().difference(_lastDbSave!);
+    if (!force && _draftActive && sinceDb != null && sinceDb < _serverInterval) {
+      await FormDraftStore.save(_recordId, data);
+      _serverTimer ??= Timer(_serverInterval - sinceDb, () {
+        _serverTimer = null;
+        _autosave(force: true);
+      });
+      if (mounted) setState(() => _autosavedAt = DateTime.now());
+      return;
+    }
+    _serverTimer?.cancel();
+    _serverTimer = null;
     _autosaving = true;
     try {
       final repo = ref.read(dataRepositoryProvider);
-      final data = {..._dataToSend(), '_draft': true};
       if (_draftActive) {
         await repo.updateRecord(entitySlug: widget.entitySlug, recordId: _recordId, data: data);
       } else {
@@ -135,7 +157,9 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
         );
         _draftActive = true;
       }
+      _lastDbSave = DateTime.now();
       _initialValues = Map<String, dynamic>.from(_values);
+      await FormDraftStore.remove(_recordId);
       if (mounted) setState(() => _autosavedAt = DateTime.now());
     } catch (e) {
       debugPrint('[DataForm] Salvamento automatico falhou: $e');
@@ -190,6 +214,8 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
       _ruleEvaluator = await FieldRuleEvaluator.loadForEntity(_entityId);
     }
 
+    // Ficha em andamento: o que ficou so no aparelho (app fechou antes de ir ao banco)
+    Map<String, dynamic>? recovered;
     // If editing, load existing record
     if (widget.isEditing) {
       final record = await repo.getRecord(widget.recordId!);
@@ -203,6 +229,12 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
             _values.remove('_draft');
           }
         } catch (_) {}
+        if (_isDraftRecord) {
+          recovered = await FormDraftStore.load(
+            widget.recordId!,
+            notBefore: DateTime.tryParse(record['updatedAt']?.toString() ?? ''),
+          );
+        }
       }
     } else {
       // Initialize new records with field default values
@@ -228,7 +260,18 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
     }
 
     _initialValues = Map<String, dynamic>.from(_values);
+    if (recovered != null) {
+      // Fica como alteracao nao salva: a proxima gravacao leva ao banco
+      _values.addAll(recovered..remove('_draft'));
+    }
+    if (!mounted) return;
     setState(() => _isInitialized = true);
+    if (recovered != null) {
+      _scheduleAutosave();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Recuperamos o que estava preenchido só no aparelho.')),
+      );
+    }
   }
 
   /// Check if a field is required (static required + dynamic rules)
@@ -358,6 +401,8 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
     FocusScope.of(context).unfocus();
 
     _autosaveTimer?.cancel();
+    _serverTimer?.cancel();
+    _serverTimer = null;
     setState(() => _isLoading = true);
     // Um salvamento automatico ainda gravando: espera (senao a conclusao chega antes do registro)
     while (_autosaving) {
@@ -414,6 +459,7 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
       }
 
       _saved = true;
+      await FormDraftStore.remove(_recordId);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -490,7 +536,7 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
         // Ficha em andamento: sair grava o que falta e a ficha fica na lista para continuar
         if (_canAutosave) {
           _autosaveTimer?.cancel();
-          await _autosave();
+          await _autosave(force: true);
           if (!context.mounted) return;
           if (_draftActive) {
             ScaffoldMessenger.of(context).showSnackBar(
