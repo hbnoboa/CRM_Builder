@@ -22,7 +22,7 @@ class FormDraftStore {
       await f.writeAsString(jsonEncode({
         'savedAt': DateTime.now().toUtc().toIso8601String(),
         'data': data,
-      }));
+      }),);
     } catch (_) {}
   }
 
