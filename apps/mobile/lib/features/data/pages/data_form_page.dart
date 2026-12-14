@@ -614,6 +614,7 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
               children: [
                 if (_autosavedAt != null || _isDraftRecord)
                   Padding(
+                    key: const ValueKey('autosave-banner'),
                     padding: const EdgeInsets.only(bottom: 12),
                     child: Row(
                       children: [
@@ -693,10 +694,13 @@ class _DataFormPageState extends ConsumerState<DataFormPage> with WidgetsBinding
                   final fieldKey = ValueKey('field-$slug-${_fieldRev[slug] ?? 0}');
                   final fieldType = (fieldMap['type'] as String? ?? 'text').toUpperCase().replaceAll('-', '_');
 
+                  // A chave fica no filho direto da lista: quando entra o aviso "Salvo no
+                  // aparelho" ou um campo aparece/some acima, os campos mudam de posicao e,
+                  // sem chave aqui, eram recriados (o teclado fechava no meio da digitacao)
                   return Padding(
+                    key: fieldKey,
                     padding: const EdgeInsets.only(bottom: 16),
                     child: DynamicFieldInput(
-                      key: fieldKey,
                       field: fieldWithRequired,
                       value: fieldValue,
                       enabled: canEdit,
