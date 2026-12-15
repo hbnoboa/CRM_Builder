@@ -1511,8 +1511,12 @@ export class PdfGeneratorService {
     element: FieldGroupElement,
     data: Record<string, unknown>,
   ): void {
-    // Titulo da secao
+    // Titulo da secao (nao fica sozinho no fim da pagina)
     if (element.title) {
+      const firstRow = element.lineSpacing || (element.valueFontSize || 10) + 8;
+      if (doc.y + 18 + firstRow > doc.page.height - doc.page.margins.bottom) {
+        doc.addPage();
+      }
       doc
         .font('Helvetica-Bold')
         .fontSize(10)
@@ -1532,6 +1536,10 @@ export class PdfGeneratorService {
       const fields = element.fields;
 
       for (let i = 0; i < fields.length; i += cols) {
+        // Linha que nao cabe vai para a proxima pagina (antes saia por baixo do rodape)
+        if (doc.y + (lineSpacing || valueSize + 8) > doc.page.height - doc.page.margins.bottom) {
+          doc.addPage();
+        }
         const currentY = doc.y;
         for (let c = 0; c < cols && i + c < fields.length; c++) {
           const field = fields[i + c];
@@ -1726,6 +1734,15 @@ export class PdfGeneratorService {
     element: ImageGridElement,
     data: Record<string, unknown>,
   ): Promise<void> {
+    const imageWidth = element.imageWidth || 90;
+    const imageHeight = element.imageHeight || 68;
+
+    // So fotos do proprio registro (sem sub-tabela): grade com quebra de linha e de pagina
+    if (element.parentImageFields?.length && !element.imageFields?.length && !element.dataSource) {
+      await this.renderRecordImageGrid(doc, element, data, imageWidth, imageHeight);
+      return;
+    }
+
     // Titulo
     if (element.title) {
       doc
@@ -1735,8 +1752,6 @@ export class PdfGeneratorService {
       doc.moveDown(0.5);
     }
 
-    const imageWidth = element.imageWidth || 90;
-    const imageHeight = element.imageHeight || 68;
     const columnWidth = (doc.page.width - doc.page.margins.left - doc.page.margins.right) / element.columns;
 
     // Modo misto: imagens do pai + imagens dos filhos (ex: foto_chassi, foto_perfil + avarias)
@@ -1844,6 +1859,66 @@ export class PdfGeneratorService {
    *         Linha 2: [vazio,    vazio,    filho2_img1, filho2_img2]
    * Segue layout da referencia: celulas 112.5x100pt, imagens 90x76pt centradas, captions 7pt
    */
+  /**
+   * Fotos do proprio registro (ex.: vistoria com um campo por foto): N colunas, legenda acima
+   * de cada foto (captionFields[i]), quebra de linha e de pagina, "Sem foto" no campo vazio.
+   * Nenhuma foto preenchida: a secao inteira (titulo incluido) fica de fora.
+   */
+  private async renderRecordImageGrid(
+    doc: typeof PDFDocument,
+    element: ImageGridElement,
+    data: Record<string, unknown>,
+    imageWidth: number,
+    imageHeight: number,
+  ): Promise<void> {
+    const fields = element.parentImageFields || [];
+    const urls = fields.map((f) => (typeof data[f] === 'string' ? (data[f] as string) : ''));
+    if (!urls.some(Boolean)) return;
+
+    const columns = Math.max(1, element.columns || 3);
+    const columnWidth = (doc.page.width - doc.page.margins.left - doc.page.margins.right) / columns;
+    const captions = element.captionFields || [];
+    const captionFontSize = element.captionFontSize || 8;
+    const captionHeight = captions.some(Boolean) ? captionFontSize + 6 : 0;
+    const rowHeight = element.cellHeight || captionHeight + imageHeight + 10;
+    const titleHeight = element.title ? 18 : 0;
+    const bottom = () => doc.page.height - doc.page.margins.bottom;
+
+    // Titulo e primeira linha de fotos ficam juntos
+    if (doc.y + titleHeight + rowHeight > bottom()) doc.addPage();
+    if (element.title) {
+      doc.font('Helvetica-Bold').fontSize(10).fillColor('#000000')
+        .text(element.title, doc.page.margins.left, doc.y, { align: 'center' });
+      doc.moveDown(0.5);
+    }
+
+    const results = await Promise.allSettled(
+      urls.map((url) => (url ? this.fetchImageBuffer(url) : Promise.reject(new Error('Sem URL')))),
+    );
+
+    let rowY = doc.y;
+    for (let start = 0; start < fields.length; start += columns) {
+      if (rowY + rowHeight > bottom()) {
+        doc.addPage();
+        rowY = doc.page.margins.top;
+      }
+      for (let c = 0; c < columns && start + c < fields.length; c++) {
+        const i = start + c;
+        const cellX = doc.page.margins.left + c * columnWidth;
+        if (captions[i]) {
+          doc.font('Helvetica').fontSize(captionFontSize).fillColor('#333333')
+            .text(captions[i], cellX, rowY, { width: columnWidth, align: 'center', lineBreak: false, ellipsis: true });
+        }
+        this.placeImage(doc, results[i], cellX + (columnWidth - imageWidth) / 2, rowY + captionHeight, imageWidth, imageHeight);
+      }
+      rowY += rowHeight;
+    }
+
+    doc.fillColor('#000000');
+    doc.x = doc.page.margins.left;
+    doc.y = rowY;
+  }
+
   private async renderMixedImageGrid(
     doc: typeof PDFDocument,
     element: ImageGridElement,
